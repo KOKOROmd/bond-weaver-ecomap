@@ -1420,8 +1420,6 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
         id: edgeId,
         source: connection.source,
         target: connection.target,
-        sourceHandle: connection.sourceHandle ?? undefined,
-        targetHandle: connection.targetHandle ?? undefined,
         type: 'relation',
         data: buildDefaultEdgeData(relType),
       };
@@ -1437,7 +1435,11 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
       get().pushSnapshot();
       updateActiveBoard((board) => ({
         ...board,
-        edges: reconnectEdge(oldEdge, newConnection, board.edges),
+        edges: reconnectEdge(oldEdge, newConnection, board.edges).map((e) =>
+          e.id === oldEdge.id
+            ? { ...e, sourceHandle: undefined, targetHandle: undefined }
+            : e
+        ),
       }));
     },
 

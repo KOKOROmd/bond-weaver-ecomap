@@ -141,13 +141,17 @@ function computeEdgeGeometry(
   const tcy = tgt.y + tgt.h / 2;
   const dx = tcx - scx;
   const dy = tcy - scy;
+  const halfW = (src.w + tgt.w) / 2;
+  const halfH = (src.h + tgt.h) / 2;
+  const nx = halfW > 0 ? Math.abs(dx) / halfW : Math.abs(dx);
+  const ny = halfH > 0 ? Math.abs(dy) / halfH : Math.abs(dy);
 
   let sx: number;
   let sy: number;
   let tx: number;
   let ty: number;
 
-  if (Math.abs(dx) >= Math.abs(dy)) {
+  if (nx >= ny) {
     if (dx >= 0) {
       sx = src.x + src.w;
       sy = scy;

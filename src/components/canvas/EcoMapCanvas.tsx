@@ -493,18 +493,24 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
       });
     }
 
-    // 1. まず各エッジの接続辺（top/right/bottom/left）を決定
+    // 1. まず各エッジの接続辺（top/right/bottom/left）を2ノードの現在位置・サイズ比から常に動的に決定
+    //    ノードを上下左右どこへ動かしても矢印がカード裏へ回り込んだり破綻しないようにする
     const resolved = board.edges.map((edge) => {
       const srcC = centerMap.get(edge.source);
       const tgtC = centerMap.get(edge.target);
 
-      let sourceHandle = edge.sourceHandle;
-      let targetHandle = edge.targetHandle;
+      let sourceHandle: string = 'right';
+      let targetHandle: string = 'left';
 
-      if (!sourceHandle && !targetHandle && srcC && tgtC) {
+      if (srcC && tgtC) {
         const dx = tgtC.cx - srcC.cx;
         const dy = tgtC.cy - srcC.cy;
-        if (Math.abs(dx) >= Math.abs(dy)) {
+        const halfW = (srcC.w + tgtC.w) / 2;
+        const halfH = (srcC.h + tgtC.h) / 2;
+        const nx = halfW > 0 ? Math.abs(dx) / halfW : Math.abs(dx);
+        const ny = halfH > 0 ? Math.abs(dy) / halfH : Math.abs(dy);
+
+        if (nx >= ny) {
           if (dx >= 0) {
             sourceHandle = 'right';
             targetHandle = 'left';
@@ -525,8 +531,8 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
 
       return {
         edge,
-        sourceHandle: sourceHandle || 'right',
-        targetHandle: targetHandle || 'left',
+        sourceHandle,
+        targetHandle,
       };
     });
 
@@ -581,8 +587,10 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
           ? (dim?.w ?? 276) * 0.66
           : (dim?.h ?? 160) * 0.64;
 
-      // 相手ノードの座標順に並べることでエッジ交差も同時に最小化
-      slots.sort((a, b) => a.otherCoord - b.otherCoord);
+      // 相手ノードの座標順に並べることでエッジ交差も同時に最小化（同座標時はedgeIdで順序安定化）
+      slots.sort(
+        (a, b) => a.otherCoord - b.otherCoord || a.edgeId.localeCompare(b.edgeId)
+      );
       const count = slots.length;
       const step = Math.min(44, sideSpan / Math.max(1, count - 1));
       const totalSpan = step * (count - 1);
