@@ -59,6 +59,9 @@ export function getEcoNodeDimensions(
 ): { width: number; height: number } {
   const { data } = node;
   if (data.kind === 'group') {
+    if (data.groupCollapsed) {
+      return { width: 250, height: 86 };
+    }
     return {
       width: data.groupWidth ?? (Number(node.style?.width) || 640),
       height: data.groupHeight ?? (Number(node.style?.height) || 320),
@@ -66,28 +69,29 @@ export function getEcoNodeDimensions(
   }
 
   if (data.minimized) {
-    if (
-      node.measured?.width &&
-      node.measured.width > 40 &&
-      node.measured?.height &&
-      node.measured.height > 30
-    ) {
-      return {
-        width: Math.ceil(node.measured.width),
-        height: Math.ceil(node.measured.height),
-      };
+    const mw = node.measured?.width;
+    const mh = node.measured?.height;
+    if (data.kind === 'character') {
+      // 最小化人物ノードは w-[116px]。展開時(274px)やコンパクトズーム時(240px)の古い実測値を除外
+      if (mw && mw > 40 && mw <= 150 && mh && mh > 30 && mh <= 170) {
+        return { width: Math.ceil(mw), height: Math.ceil(mh) };
+      }
+      return { width: 116, height: 108 };
     }
-    return data.kind === 'character'
-      ? { width: 116, height: 102 }
-      : { width: 152, height: 62 };
+    // 最小化非人物ノードは min-w-[128px] max-w-[176px]
+    if (mw && mw >= 100 && mw <= 200 && mh && mh >= 34 && mh <= 130) {
+      return { width: Math.ceil(mw), height: Math.ceil(mh) };
+    }
+    return { width: 160, height: 68 };
   }
 
-  // 実測値がある場合はそれを信頼（最小幅のみガード）
+  // 通常カードは w-[274px] 固定。
+  // コンパクトズーム時(w-[240px], h~82px)や最小化直後の古い実測値(w~116px)を誤って採用しないよう厳格にガードする
   if (
     node.measured?.width &&
-    node.measured.width > 100 &&
+    node.measured.width >= 260 &&
     node.measured?.height &&
-    node.measured.height > 60
+    node.measured.height >= 110
   ) {
     return {
       width: Math.ceil(node.measured.width),
@@ -96,11 +100,12 @@ export function getEcoNodeDimensions(
   }
 
   const entity = data.entityId ? entityMap.get(data.entityId) : undefined;
-  let estHeight = 158;
+  let estHeight = 168;
+  if (entity?.role) estHeight += 20;
   if (getEntityAffiliations(entity).length >= 2) estHeight += 28;
   if (entity?.ageOrSpec || entity?.genderOrType) estHeight += 30;
-  if (entity?.tagline) estHeight += 42;
-  if (data.statusNote) estHeight += 46;
+  if (entity?.tagline) estHeight += 44;
+  if (data.statusNote) estHeight += 48;
   if (data.linkedBoardId) estHeight += 42;
 
   const customValCount = entity
@@ -109,7 +114,7 @@ export function getEcoNodeDimensions(
       ).length
     : 0;
   if (customValCount > 0) {
-    estHeight += customValCount >= 3 ? 56 : 30;
+    estHeight += customValCount >= 3 ? 58 : 32;
   }
 
   return {
@@ -263,6 +268,7 @@ export function fitGroupsToLinkedNodes(
 
   return nodes.map((n) => {
     if (n.data.kind !== 'group') return n;
+    if (n.data.groupCollapsed) return n;
     if (targetGroupId && n.id !== targetGroupId) return n;
 
     const members = membersByGroup.get(n.id);
@@ -319,10 +325,44 @@ interface LayoutCluster {
   id: string;
   groupId: string | null;
   groupNode?: AppEcoNode;
+  isStandaloneGroup?: boolean;
   members: AppEcoNode[];
   localOffsets: Map<string, { dx: number; dy: number }>;
   width: number;
   height: number;
+}
+
+/**
+ * 折りたたまれているグループ枠とその配下（非表示）メンバーを抽出する
+ */
+function getCollapsedGroupInfo(nodes: AppEcoNode[]): {
+  collapsedGroupIds: Set<string>;
+  hiddenByCollapsedGroup: Map<string, string>;
+  collapsedMembers: Map<string, AppEcoNode[]>;
+} {
+  const collapsedGroupIds = new Set<string>();
+  for (const n of nodes) {
+    if (n.data.kind === 'group' && n.data.groupCollapsed) {
+      collapsedGroupIds.add(n.id);
+    }
+  }
+  const hiddenByCollapsedGroup = new Map<string, string>();
+  const collapsedMembers = new Map<string, AppEcoNode[]>();
+  if (collapsedGroupIds.size > 0) {
+    for (const n of nodes) {
+      if (n.data.kind !== 'group') {
+        const gid = getNodeLinkedGroupIds(n.data).find((id) =>
+          collapsedGroupIds.has(id)
+        );
+        if (gid) {
+          hiddenByCollapsedGroup.set(n.id, gid);
+          if (!collapsedMembers.has(gid)) collapsedMembers.set(gid, []);
+          collapsedMembers.get(gid)!.push(n);
+        }
+      }
+    }
+  }
+  return { collapsedGroupIds, hiddenByCollapsedGroup, collapsedMembers };
 }
 
 /**
@@ -409,20 +449,26 @@ function buildClusterLocalLayout(
 }
 
 /**
- * 既存の枠リンク関係からクラスタ一覧（枠付きグループ＋枠外単体ノード）を構築する
+ * 既存の枠リンク関係からクラスタ一覧（枠付きグループ＋枠外単体ノード＋空/折りたたみ枠）を構築する
  */
 function buildGroupClusters(
   nodes: AppEcoNode[],
   edges: AppEcoEdge[],
   entityMap: Map<string, EntityProfile>,
   maxColsPerGroup = 2,
-  excludeNodeIds?: Set<string>
+  excludeNodeIds?: Set<string>,
+  excludeGroupIds?: Set<string>
 ): LayoutCluster[] {
+  const { collapsedGroupIds, hiddenByCollapsedGroup } =
+    getCollapsedGroupInfo(nodes);
   const groupNodeMap = new Map(
     nodes.filter((n) => n.data.kind === 'group').map((n) => [n.id, n])
   );
   const cardNodes = nodes.filter(
-    (n) => n.data.kind !== 'group' && !excludeNodeIds?.has(n.id)
+    (n) =>
+      n.data.kind !== 'group' &&
+      !excludeNodeIds?.has(n.id) &&
+      !hiddenByCollapsedGroup.has(n.id)
   );
 
   const membersByGroup = new Map<string, AppEcoNode[]>();
@@ -430,10 +476,10 @@ function buildGroupClusters(
 
   for (const n of cardNodes) {
     const gid = getPrimaryValidGroupId(n, groupNodeMap);
-    if (gid) {
+    if (gid && !collapsedGroupIds.has(gid)) {
       if (!membersByGroup.has(gid)) membersByGroup.set(gid, []);
       membersByGroup.get(gid)!.push(n);
-    } else {
+    } else if (!gid) {
       ungrouped.push(n);
     }
   }
@@ -464,6 +510,23 @@ function buildGroupClusters(
     );
   }
 
+  // 空のグループ枠・折りたたみグループ枠も独立クラスタとして配置対象に含める
+  for (const [gid, gNode] of groupNodeMap) {
+    if (excludeGroupIds?.has(gid)) continue;
+    if (membersByGroup.has(gid)) continue;
+    const dim = getEcoNodeDimensions(gNode, entityMap);
+    clusters.push({
+      id: `grp_${gid}`,
+      groupId: gid,
+      groupNode: gNode,
+      isStandaloneGroup: true,
+      members: [],
+      localOffsets: new Map(),
+      width: dim.width,
+      height: dim.height,
+    });
+  }
+
   for (const n of ungrouped) {
     clusters.push(
       buildClusterLocalLayout(
@@ -484,6 +547,7 @@ function buildGroupClusters(
 interface UnitRect {
   id: string;
   groupId: string | null;
+  isStandaloneGroup?: boolean;
   memberIds: string[];
   pinned: boolean;
   origX: number;
@@ -717,7 +781,7 @@ function buildEdgeLabelMaps(
 }
 
 /**
- * ユニット一覧を構築するヘルパー
+ * ユニット一覧を構築するヘルパー（空のグループ枠・折りたたみグループ枠も含める）
  */
 function buildUnitRects(
   membersByGroup: Map<string, AppEcoNode[]>,
@@ -725,7 +789,9 @@ function buildUnitRects(
   groupNodeMap: Map<string, AppEcoNode>,
   posMap: Map<string, { x: number; y: number }>,
   dimMap: Map<string, { width: number; height: number }>,
-  pinnedNodeIds: Set<string>
+  pinnedNodeIds: Set<string>,
+  entityMap?: Map<string, EntityProfile>,
+  collapsedMembers?: Map<string, AppEcoNode[]>
 ): UnitRect[] {
   const units: UnitRect[] = [];
 
@@ -748,6 +814,7 @@ function buildUnitRects(
     units.push({
       id: gid,
       groupId: gid,
+      isStandaloneGroup: false,
       memberIds: members.map((m) => m.id),
       pinned: members.some((m) => pinnedNodeIds.has(m.id)),
       origX: ux,
@@ -759,12 +826,43 @@ function buildUnitRects(
     });
   }
 
+  // 空のグループ枠・折りたたみグループ枠も衝突・配置ユニットに含める
+  for (const [gid, gNode] of groupNodeMap) {
+    if (membersByGroup.has(gid)) continue;
+    const p = posMap.get(gid) ?? gNode.position;
+    const gDim = entityMap
+      ? getEcoNodeDimensions(gNode, entityMap)
+      : {
+          width: gNode.data.groupCollapsed
+            ? 250
+            : gNode.data.groupWidth ?? (Number(gNode.style?.width) || 640),
+          height: gNode.data.groupCollapsed
+            ? 86
+            : gNode.data.groupHeight ?? (Number(gNode.style?.height) || 320),
+        };
+    const hiddenIds = (collapsedMembers?.get(gid) ?? []).map((m) => m.id);
+    units.push({
+      id: gid,
+      groupId: gid,
+      isStandaloneGroup: true,
+      memberIds: hiddenIds,
+      pinned: hiddenIds.some((id) => pinnedNodeIds.has(id)),
+      origX: p.x,
+      origY: p.y,
+      x: p.x,
+      y: p.y,
+      w: gDim.width,
+      h: gDim.height,
+    });
+  }
+
   for (const n of ungrouped) {
     const p = posMap.get(n.id)!;
     const dim = dimMap.get(n.id)!;
     units.push({
       id: n.id,
       groupId: null,
+      isStandaloneGroup: false,
       memberIds: [n.id],
       pinned: pinnedNodeIds.has(n.id),
       origX: p.x,
@@ -777,6 +875,57 @@ function buildUnitRects(
   }
 
   return units;
+}
+
+/**
+ * ユニットの移動差分を posMap（カードノード＋空/折りたたみグループ枠）へ適用する
+ */
+function applyUnitDeltasToPosMap(
+  units: UnitRect[],
+  posMap: Map<string, { x: number; y: number }>,
+  shiftX = 0,
+  shiftY = 0
+): void {
+  for (const u of units) {
+    const dx = Math.round(u.x - u.origX + shiftX);
+    const dy = Math.round(u.y - u.origY + shiftY);
+    if (dx === 0 && dy === 0) continue;
+    if (u.isStandaloneGroup && u.groupId) {
+      const gp = posMap.get(u.groupId);
+      if (gp) {
+        posMap.set(u.groupId, { x: gp.x + dx, y: gp.y + dy });
+      }
+    }
+    for (const mid of u.memberIds) {
+      const p = posMap.get(mid);
+      if (p) {
+        posMap.set(mid, { x: p.x + dx, y: p.y + dy });
+      }
+    }
+  }
+}
+
+/**
+ * posMap の座標をノード配列へ反映し、展開グループ枠を自動フィットする
+ */
+function applyPosMapAndFitGroups(
+  nodes: AppEcoNode[],
+  posMap: Map<string, { x: number; y: number }>,
+  entityMap: Map<string, EntityProfile>,
+  movedStandaloneGroupIds?: Set<string>
+): AppEcoNode[] {
+  const updated = nodes.map((n) => {
+    if (n.data.kind === 'group') {
+      if (movedStandaloneGroupIds?.has(n.id)) {
+        const gp = posMap.get(n.id);
+        return gp ? { ...n, position: gp } : n;
+      }
+      return n;
+    }
+    const p = posMap.get(n.id);
+    return p ? { ...n, position: p } : n;
+  });
+  return fitGroupsToLinkedNodes(updated, entityMap);
 }
 
 /**
@@ -922,6 +1071,7 @@ function findMinCircleRadius(
 
 /**
  * 放射レイアウトのルール（中心固定・放射方向への押し出し）に則った被り解消。
+ * 中心人物が属するグループ枠もヘッダー・パディング込みの1ユニットとして衝突判定し、
  * すでに重なりが無ければ一切動かさない（完全べき等）。
  */
 function resolveRadialOverlaps(
@@ -931,16 +1081,19 @@ function resolveRadialOverlaps(
   padding: number,
   focusNodeId?: string | null
 ): AppEcoNode[] {
+  const { collapsedGroupIds, hiddenByCollapsedGroup, collapsedMembers } =
+    getCollapsedGroupInfo(nodes);
   const groupNodeMap = new Map(
     nodes.filter((n) => n.data.kind === 'group').map((n) => [n.id, n])
   );
-  const cardNodes = nodes.filter((n) => n.data.kind !== 'group');
-  if (cardNodes.length <= 1) {
+  const cardNodes = nodes.filter(
+    (n) => n.data.kind !== 'group' && !hiddenByCollapsedGroup.has(n.id)
+  );
+  if (cardNodes.length === 0) {
     return fitGroupsToLinkedNodes(nodes, entityMap);
   }
 
   const focusNode = findRadialFocusNode(cardNodes, edges, focusNodeId);
-  const focusGroupId = getPrimaryValidGroupId(focusNode, groupNodeMap);
   const pinnedNodeIds = new Set<string>([focusNode.id]);
 
   const posMap = new Map<string, { x: number; y: number }>(
@@ -950,12 +1103,12 @@ function resolveRadialOverlaps(
     cardNodes.map((n) => [n.id, getEcoNodeDimensions(n, entityMap)])
   );
 
-  // 中心人物と同じ枠のメンバーは単独ユニット扱い（中心をど真ん中に維持する放射ルール）
+  // 中心人物と同じ枠も含め、全展開グループ枠をヘッダー込みのユニットとして扱う
   const membersByGroup = new Map<string, AppEcoNode[]>();
   const ungrouped: AppEcoNode[] = [];
   for (const n of cardNodes) {
     const gid = getPrimaryValidGroupId(n, groupNodeMap);
-    if (gid && gid !== focusGroupId) {
+    if (gid && !collapsedGroupIds.has(gid)) {
       if (!membersByGroup.has(gid)) membersByGroup.set(gid, []);
       membersByGroup.get(gid)!.push(n);
     } else {
@@ -967,11 +1120,14 @@ function resolveRadialOverlaps(
   for (const [gid, members] of membersByGroup) {
     for (const m of members) nodeToUnit.set(m.id, gid);
   }
+  for (const [cid, gid] of hiddenByCollapsedGroup) {
+    nodeToUnit.set(cid, gid);
+  }
   for (const n of ungrouped) nodeToUnit.set(n.id, n.id);
 
   const { pairEdgeLabel } = buildEdgeLabelMaps(edges, nodeToUnit);
 
-  // 1. グループ内の重なりのみ最小限解消
+  // 1. グループ内の重なりのみ最小限解消（中心人物はピン留め維持）
   for (const [, members] of membersByGroup) {
     resolveInnerGroupOverlaps(
       members,
@@ -989,24 +1145,28 @@ function resolveRadialOverlaps(
     groupNodeMap,
     posMap,
     dimMap,
-    pinnedNodeIds
+    pinnedNodeIds,
+    entityMap,
+    collapsedMembers
+  );
+
+  const standaloneGroupIds = new Set(
+    units.filter((u) => u.isStandaloneGroup && u.groupId).map((u) => u.groupId!)
   );
 
   if (!hasAnyUnitOverlap(units, padding, pairEdgeLabel)) {
-    const updated = nodes.map((n) => {
-      if (n.data.kind === 'group') return n;
-      const p = posMap.get(n.id);
-      return p ? { ...n, position: p } : n;
-    });
-    return fitGroupsToLinkedNodes(updated, entityMap);
+    return applyPosMapAndFitGroups(nodes, posMap, entityMap, standaloneGroupIds);
   }
 
-  const focusUnit = units.find((u) => u.id === focusNode.id)!;
+  const focusUnit =
+    units.find((u) => u.pinned) ??
+    units.find((u) => u.id === focusNode.id) ??
+    units[0];
   const cx = focusUnit.x + focusUnit.w / 2;
   const cy = focusUnit.y + focusUnit.h / 2;
 
   // 2. 放射ルールに沿って最小限押し出す
-  for (let iter = 0; iter < 80; iter++) {
+  for (let iter = 0; iter < 200; iter++) {
     let moved = false;
     for (let i = 0; i < units.length; i++) {
       for (let j = i + 1; j < units.length; j++) {
@@ -1020,7 +1180,7 @@ function resolveRadialOverlaps(
         let dx = bcx - acx;
         let dy = bcy - acy;
         if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) {
-          const fallbackAngle = ((i + j) * Math.PI) / 4;
+          const fallbackAngle = ((i + j + 1) * Math.PI) / 4;
           dx = Math.cos(fallbackAngle) * 10;
           dy = Math.sin(fallbackAngle) * 10;
         }
@@ -1033,15 +1193,17 @@ function resolveRadialOverlaps(
         if (ovX <= 0 || ovY <= 0) continue;
         moved = true;
 
-        // 片方が中心人物なら、他方を中心からの放射方向（外向き）へだけ押し出す
+        // 片方が中心ユニットなら、他方を中心からの放射方向（外向き）へ確実に押し出す
         if (a.pinned !== b.pinned) {
           const mover = a.pinned ? b : a;
           const vx = mover.x + mover.w / 2 - cx;
           const vy = mover.y + mover.h / 2 - cy;
           const vlen = Math.hypot(vx, vy);
-          const ux = vlen > 0.5 ? vx / vlen : Math.cos((i + j) * 1.1);
-          const uy = vlen > 0.5 ? vy / vlen : Math.sin((i + j) * 1.1);
-          const push = Math.min(ovX, ovY) + 2;
+          const ux = vlen > 0.5 ? vx / vlen : Math.cos((i + j + 1) * 1.1);
+          const uy = vlen > 0.5 ? vy / vlen : Math.sin((i + j + 1) * 1.1);
+          const needX = Math.abs(ux) > 0.15 ? ovX / Math.abs(ux) : Number.POSITIVE_INFINITY;
+          const needY = Math.abs(uy) > 0.15 ? ovY / Math.abs(uy) : Number.POSITIVE_INFINITY;
+          const push = Math.min(Math.min(needX, needY), Math.max(ovX, ovY) * 1.5) + 2;
           mover.x += ux * push;
           mover.y += uy * push;
           continue;
@@ -1061,9 +1223,13 @@ function resolveRadialOverlaps(
           const ovx = outer.x + outer.w / 2 - cx;
           const ovy = outer.y + outer.h / 2 - cy;
           const olen = Math.hypot(ovx, ovy) || 1;
-          const push = Math.min(ovX, ovY) + 2;
-          outer.x += (ovx / olen) * push;
-          outer.y += (ovy / olen) * push;
+          const ux = ovx / olen;
+          const uy = ovy / olen;
+          const needX = Math.abs(ux) > 0.15 ? ovX / Math.abs(ux) : Number.POSITIVE_INFINITY;
+          const needY = Math.abs(uy) > 0.15 ? ovY / Math.abs(uy) : Number.POSITIVE_INFINITY;
+          const push = Math.min(Math.min(needX, needY), Math.max(ovX, ovY) * 1.5) + 2;
+          outer.x += ux * push;
+          outer.y += uy * push;
         } else {
           // 同じリング内の隣接干渉：最小移動軸で均等に分離
           if (ovX <= ovY) {
@@ -1083,27 +1249,13 @@ function resolveRadialOverlaps(
     if (!moved) break;
   }
 
-  for (const u of units) {
-    const dx = Math.round(u.x - u.origX);
-    const dy = Math.round(u.y - u.origY);
-    for (const mid of u.memberIds) {
-      const p = posMap.get(mid)!;
-      posMap.set(mid, { x: p.x + dx, y: p.y + dy });
-    }
-  }
-
-  const updated = nodes.map((n) => {
-    if (n.data.kind === 'group') return n;
-    const p = posMap.get(n.id);
-    return p ? { ...n, position: p } : n;
-  });
-
-  return fitGroupsToLinkedNodes(updated, entityMap);
+  applyUnitDeltasToPosMap(units, posMap);
+  return applyPosMapAndFitGroups(nodes, posMap, entityMap, standaloneGroupIds);
 }
 
 /**
  * 円形レイアウトのルール（円周上に均等配置・最小半径）に則った被り解消。
- * すでに重なりが無ければ一切動かさない（完全べき等）。
+ * 空枠・折りたたみ枠も含め、すでに重なりが無ければ一切動かさない（完全べき等）。
  */
 function resolveCircleOverlaps(
   nodes: AppEcoNode[],
@@ -1111,11 +1263,15 @@ function resolveCircleOverlaps(
   entityMap: Map<string, EntityProfile>,
   padding: number
 ): AppEcoNode[] {
+  const { collapsedGroupIds, hiddenByCollapsedGroup, collapsedMembers } =
+    getCollapsedGroupInfo(nodes);
   const groupNodeMap = new Map(
     nodes.filter((n) => n.data.kind === 'group').map((n) => [n.id, n])
   );
-  const cardNodes = nodes.filter((n) => n.data.kind !== 'group');
-  if (cardNodes.length <= 1) {
+  const cardNodes = nodes.filter(
+    (n) => n.data.kind !== 'group' && !hiddenByCollapsedGroup.has(n.id)
+  );
+  if (cardNodes.length === 0 && groupNodeMap.size <= 1) {
     return fitGroupsToLinkedNodes(nodes, entityMap);
   }
 
@@ -1130,7 +1286,7 @@ function resolveCircleOverlaps(
   const ungrouped: AppEcoNode[] = [];
   for (const n of cardNodes) {
     const gid = getPrimaryValidGroupId(n, groupNodeMap);
-    if (gid) {
+    if (gid && !collapsedGroupIds.has(gid)) {
       if (!membersByGroup.has(gid)) membersByGroup.set(gid, []);
       membersByGroup.get(gid)!.push(n);
     } else {
@@ -1141,6 +1297,9 @@ function resolveCircleOverlaps(
   const nodeToUnit = new Map<string, string>();
   for (const [gid, members] of membersByGroup) {
     for (const m of members) nodeToUnit.set(m.id, gid);
+  }
+  for (const [cid, gid] of hiddenByCollapsedGroup) {
+    nodeToUnit.set(cid, gid);
   }
   for (const n of ungrouped) nodeToUnit.set(n.id, n.id);
 
@@ -1163,21 +1322,26 @@ function resolveCircleOverlaps(
     groupNodeMap,
     posMap,
     dimMap,
-    new Set()
+    new Set(),
+    entityMap,
+    collapsedMembers
+  );
+
+  const standaloneGroupIds = new Set(
+    units.filter((u) => u.isStandaloneGroup && u.groupId).map((u) => u.groupId!)
   );
 
   if (units.length <= 1 || !hasAnyUnitOverlap(units, padding, pairEdgeLabel)) {
-    const updated = nodes.map((n) => {
-      if (n.data.kind === 'group') return n;
-      const p = posMap.get(n.id);
-      return p ? { ...n, position: p } : n;
-    });
-    return fitGroupsToLinkedNodes(updated, entityMap);
+    return applyPosMapAndFitGroups(nodes, posMap, entityMap, standaloneGroupIds);
   }
 
   // 現在の重心と角度順を維持したまま、重ならない最小半径の円周上に配置
-  const cx = units.reduce((s, u) => s + u.x + u.w / 2, 0) / units.length;
-  const cy = units.reduce((s, u) => s + u.y + u.h / 2, 0) / units.length;
+  const cx = Math.round(
+    units.reduce((s, u) => s + u.x + u.w / 2, 0) / units.length
+  );
+  const cy = Math.round(
+    units.reduce((s, u) => s + u.y + u.h / 2, 0) / units.length
+  );
 
   const sorted = [...units].sort((a, b) => {
     const angA = Math.atan2(a.y + a.h / 2 - cy, a.x + a.w / 2 - cx);
@@ -1203,28 +1367,14 @@ function resolveCircleOverlaps(
     u.y = Math.round(cy + minRadius * Math.sin(angle) - u.h / 2);
   });
 
-  for (const u of units) {
-    const dx = Math.round(u.x - u.origX);
-    const dy = Math.round(u.y - u.origY);
-    for (const mid of u.memberIds) {
-      const p = posMap.get(mid)!;
-      posMap.set(mid, { x: p.x + dx, y: p.y + dy });
-    }
-  }
-
-  const updated = nodes.map((n) => {
-    if (n.data.kind === 'group') return n;
-    const p = posMap.get(n.id);
-    return p ? { ...n, position: p } : n;
-  });
-
-  return fitGroupsToLinkedNodes(updated, entityMap);
+  applyUnitDeltasToPosMap(units, posMap);
+  return applyPosMapAndFitGroups(nodes, posMap, entityMap, standaloneGroupIds);
 }
 
 /**
  * 陣営別レイアウトのルール（陣営・所属ごとの横列構造を維持）に則った被り解消。
  * 各列内の重なりは縦方向優先で解消し、列同士の重なりは X 軸方向のみ最小限押し出す。
- * すでに重なりが無ければ一切動かさない（完全べき等）。
+ * 空枠・折りたたみ枠も列として扱い、すでに重なりが無ければ一切動かさない（完全べき等）。
  */
 function resolveAffiliationOverlaps(
   nodes: AppEcoNode[],
@@ -1232,11 +1382,15 @@ function resolveAffiliationOverlaps(
   entityMap: Map<string, EntityProfile>,
   padding: number
 ): AppEcoNode[] {
+  const { collapsedGroupIds, hiddenByCollapsedGroup, collapsedMembers } =
+    getCollapsedGroupInfo(nodes);
   const groupNodeMap = new Map(
     nodes.filter((n) => n.data.kind === 'group').map((n) => [n.id, n])
   );
-  const cardNodes = nodes.filter((n) => n.data.kind !== 'group');
-  if (cardNodes.length <= 1) {
+  const cardNodes = nodes.filter(
+    (n) => n.data.kind !== 'group' && !hiddenByCollapsedGroup.has(n.id)
+  );
+  if (cardNodes.length === 0 && groupNodeMap.size <= 1) {
     return fitGroupsToLinkedNodes(nodes, entityMap);
   }
 
@@ -1250,13 +1404,18 @@ function resolveAffiliationOverlaps(
   // 陣営枠ごと、および未所属ノードは所属名ごとに列を構築
   const columnsMap = new Map<
     string,
-    { id: string; groupId: string | null; members: AppEcoNode[] }
+    {
+      id: string;
+      groupId: string | null;
+      isStandaloneGroup?: boolean;
+      members: AppEcoNode[];
+    }
   >();
   const nodeToCol = new Map<string, string>();
 
   for (const n of cardNodes) {
     const gid = getPrimaryValidGroupId(n, groupNodeMap);
-    if (gid) {
+    if (gid && !collapsedGroupIds.has(gid)) {
       const colId = `grp_${gid}`;
       if (!columnsMap.has(colId)) {
         columnsMap.set(colId, { id: colId, groupId: gid, members: [] });
@@ -1275,10 +1434,29 @@ function resolveAffiliationOverlaps(
     }
   }
 
+  // 空グループ枠・折りたたみグループ枠も列として追加
+  const standaloneGroupIds = new Set<string>();
+  for (const [gid] of groupNodeMap) {
+    const colId = `grp_${gid}`;
+    if (!columnsMap.has(colId)) {
+      columnsMap.set(colId, {
+        id: colId,
+        groupId: gid,
+        isStandaloneGroup: true,
+        members: [],
+      });
+      standaloneGroupIds.add(gid);
+    }
+  }
+  for (const [cid, gid] of hiddenByCollapsedGroup) {
+    nodeToCol.set(cid, `grp_${gid}`);
+  }
+
   const { pairEdgeLabel } = buildEdgeLabelMaps(edges, nodeToCol);
 
   // 1. 各列内の重なりを最小限解消（列構造を崩さない）
   for (const col of columnsMap.values()) {
+    if (col.isStandaloneGroup) continue;
     resolveInnerGroupOverlaps(
       col.members,
       posMap,
@@ -1294,6 +1472,7 @@ function resolveAffiliationOverlaps(
   interface ColBounds {
     id: string;
     groupId: string | null;
+    isStandaloneGroup?: boolean;
     memberIds: string[];
     minX: number;
     maxX: number;
@@ -1302,6 +1481,22 @@ function resolveAffiliationOverlaps(
 
   const cols: ColBounds[] = [];
   for (const col of columnsMap.values()) {
+    if (col.isStandaloneGroup && col.groupId) {
+      const gNode = groupNodeMap.get(col.groupId)!;
+      const gp = posMap.get(col.groupId) ?? gNode.position;
+      const gDim = getEcoNodeDimensions(gNode, entityMap);
+      cols.push({
+        id: col.id,
+        groupId: col.groupId,
+        isStandaloneGroup: true,
+        memberIds: (collapsedMembers.get(col.groupId) ?? []).map((m) => m.id),
+        minX: gp.x,
+        maxX: gp.x + gDim.width,
+        shiftX: 0,
+      });
+      continue;
+    }
+
     let minX = Number.POSITIVE_INFINITY;
     let maxX = Number.NEGATIVE_INFINITY;
     for (const m of col.members) {
@@ -1360,24 +1555,25 @@ function resolveAffiliationOverlaps(
 
   for (const col of cols) {
     if (col.shiftX === 0) continue;
+    if (col.isStandaloneGroup && col.groupId) {
+      const gp = posMap.get(col.groupId);
+      if (gp) {
+        posMap.set(col.groupId, { x: Math.round(gp.x + col.shiftX), y: gp.y });
+      }
+    }
     for (const mid of col.memberIds) {
       const p = posMap.get(mid)!;
       posMap.set(mid, { x: Math.round(p.x + col.shiftX), y: p.y });
     }
   }
 
-  const updated = nodes.map((n) => {
-    if (n.data.kind === 'group') return n;
-    const p = posMap.get(n.id);
-    return p ? { ...n, position: p } : n;
-  });
-
-  return fitGroupsToLinkedNodes(updated, entityMap);
+  return applyPosMapAndFitGroups(nodes, posMap, entityMap, standaloneGroupIds);
 }
 
 /**
  * 自由配置（配置ボタン未押下）時の被り解消：
  * - 現在の配置を極力尊重し、実際に重なっている箇所だけをコンパクトな余白で分離する。
+ * - 空のグループ枠・折りたたみグループ枠も衝突対象に含める。
  * - 無条件の引き寄せやグループ内の強制並び替えを行わず、すでに重なりが無ければ一切動かさない（べき等）。
  */
 function resolveFreeOverlaps(
@@ -1385,13 +1581,18 @@ function resolveFreeOverlaps(
   edges: AppEcoEdge[],
   entityMap: Map<string, EntityProfile>,
   padding: number,
-  pinnedNodeIds: Set<string>
+  pinnedNodeIds: Set<string>,
+  skipEdgeAvoidance = false
 ): AppEcoNode[] {
+  const { collapsedGroupIds, hiddenByCollapsedGroup, collapsedMembers } =
+    getCollapsedGroupInfo(nodes);
   const groupNodeMap = new Map(
     nodes.filter((n) => n.data.kind === 'group').map((n) => [n.id, n])
   );
-  const cardNodes = nodes.filter((n) => n.data.kind !== 'group');
-  if (cardNodes.length <= 1) {
+  const cardNodes = nodes.filter(
+    (n) => n.data.kind !== 'group' && !hiddenByCollapsedGroup.has(n.id)
+  );
+  if (cardNodes.length === 0 && groupNodeMap.size <= 1) {
     return fitGroupsToLinkedNodes(nodes, entityMap);
   }
 
@@ -1406,7 +1607,7 @@ function resolveFreeOverlaps(
   const ungrouped: AppEcoNode[] = [];
   for (const n of cardNodes) {
     const gid = getPrimaryValidGroupId(n, groupNodeMap);
-    if (gid) {
+    if (gid && !collapsedGroupIds.has(gid)) {
       if (!membersByGroup.has(gid)) membersByGroup.set(gid, []);
       membersByGroup.get(gid)!.push(n);
     } else {
@@ -1417,6 +1618,9 @@ function resolveFreeOverlaps(
   const nodeToUnit = new Map<string, string>();
   for (const [gid, members] of membersByGroup) {
     for (const m of members) nodeToUnit.set(m.id, gid);
+  }
+  for (const [cid, gid] of hiddenByCollapsedGroup) {
+    nodeToUnit.set(cid, gid);
   }
   for (const n of ungrouped) nodeToUnit.set(n.id, n.id);
 
@@ -1436,14 +1640,19 @@ function resolveFreeOverlaps(
     if (moved) anyInnerMoved = true;
   }
 
-  // 2. ユニット（枠ブロック＋枠外単体ノード）を構築
+  // 2. ユニット（枠ブロック＋枠外単体ノード＋空/折りたたみ枠）を構築
   const units = buildUnitRects(
     membersByGroup,
     ungrouped,
     groupNodeMap,
     posMap,
     dimMap,
-    pinnedNodeIds
+    pinnedNodeIds,
+    entityMap,
+    collapsedMembers
+  );
+  const standaloneGroupIds = new Set(
+    units.filter((u) => u.isStandaloneGroup && u.groupId).map((u) => u.groupId!)
   );
   const unitMap = new Map(units.map((u) => [u.id, u]));
 
@@ -1451,9 +1660,13 @@ function resolveFreeOverlaps(
     const uId = nodeToUnit.get(nodeId);
     if (!uId) return null;
     const u = unitMap.get(uId);
+    if (!u) return null;
+    if (u.isStandaloneGroup) {
+      return { x: u.x, y: u.y, w: u.w, h: u.h };
+    }
     const p = posMap.get(nodeId);
     const dim = dimMap.get(nodeId);
-    if (!u || !p || !dim) return null;
+    if (!p || !dim) return null;
     return {
       x: p.x + (u.x - u.origX),
       y: p.y + (u.y - u.origY),
@@ -1503,97 +1716,110 @@ function resolveFreeOverlaps(
     return moved;
   };
 
-  // 3. ユニット間の重なり解消（コンパクト・最小移動）
+  // 3. ユニット間の重なり解消（収束まで最大200回反復）
   let anyUnitMoved = false;
-  for (let iter = 0; iter < 60; iter++) {
+  for (let iter = 0; iter < 200; iter++) {
     const moved = resolveUnitPairPass();
     if (moved) anyUnitMoved = true;
     else break;
   }
 
   // 4. 第3ノードへのエッジ線分・ラベル被り回避（実際に被っている場合のみ最小限で押し出し）
-  const EDGE_SEG_MARGIN = 10;
-  const EDGE_LBL_MARGIN = 6;
-  for (let iter = 0; iter < 18; iter++) {
-    let edgeMoved = false;
+  if (!skipEdgeAvoidance) {
+    const EDGE_SEG_MARGIN = 10;
+    const EDGE_LBL_MARGIN = 6;
+    for (let iter = 0; iter < 24; iter++) {
+      let edgeMoved = false;
 
-    for (const e of edges) {
-      const srcRect = getLiveNodeRect(e.source);
-      const tgtRect = getLiveNodeRect(e.target);
-      if (!srcRect || !tgtRect) continue;
+      for (const e of edges) {
+        const srcRect = getLiveNodeRect(e.source);
+        const tgtRect = getLiveNodeRect(e.target);
+        if (!srcRect || !tgtRect) continue;
 
-      const srcUnitId = nodeToUnit.get(e.source);
-      const tgtUnitId = nodeToUnit.get(e.target);
-      const geom = computeEdgeGeometry(srcRect, tgtRect);
-      const lbl = edgeLabelMap.get(e.id) ?? { w: 0, h: 0 };
-      const hasLabel = lbl.w > 0 && lbl.h > 0;
-      const halfLW = lbl.w / 2;
-      const halfLH = lbl.h / 2;
+        const srcUnitId = nodeToUnit.get(e.source);
+        const tgtUnitId = nodeToUnit.get(e.target);
+        if (srcUnitId === tgtUnitId) continue;
 
-      const edx = geom.tx - geom.sx;
-      const edy = geom.ty - geom.sy;
-      const elen = Math.hypot(edx, edy) || 1;
-      const nx = -edy / elen;
-      const ny = edx / elen;
+        const geom = computeEdgeGeometry(srcRect, tgtRect);
+        const lbl = edgeLabelMap.get(e.id) ?? { w: 0, h: 0 };
+        const hasLabel = lbl.w > 0 && lbl.h > 0;
+        const halfLW = lbl.w / 2;
+        const halfLH = lbl.h / 2;
 
-      for (const otherNode of cardNodes) {
-        if (otherNode.id === e.source || otherNode.id === e.target) continue;
-        const otherUnitId = nodeToUnit.get(otherNode.id);
-        if (!otherUnitId || otherUnitId === srcUnitId || otherUnitId === tgtUnitId) {
-          continue;
+        const edx = geom.tx - geom.sx;
+        const edy = geom.ty - geom.sy;
+        const elen = Math.hypot(edx, edy) || 1;
+        const nx = -edy / elen;
+        const ny = edx / elen;
+
+        for (const otherNode of cardNodes) {
+          if (otherNode.id === e.source || otherNode.id === e.target) continue;
+          const otherUnitId = nodeToUnit.get(otherNode.id);
+          if (
+            !otherUnitId ||
+            otherUnitId === srcUnitId ||
+            otherUnitId === tgtUnitId
+          ) {
+            continue;
+          }
+
+          const oRect = getLiveNodeRect(otherNode.id);
+          if (!oRect) continue;
+
+          const ocx = oRect.x + oRect.w / 2;
+          const ocy = oRect.y + oRect.h / 2;
+
+          const hitsSegment = segmentIntersectsRect(
+            geom.sx,
+            geom.sy,
+            geom.tx,
+            geom.ty,
+            oRect,
+            EDGE_SEG_MARGIN
+          );
+
+          const ovLabelX = hasLabel
+            ? oRect.w / 2 + halfLW + EDGE_LBL_MARGIN - Math.abs(ocx - geom.mx)
+            : -1;
+          const ovLabelY = hasLabel
+            ? oRect.h / 2 + halfLH + EDGE_LBL_MARGIN - Math.abs(ocy - geom.my)
+            : -1;
+          const hitsLabel = ovLabelX > 0 && ovLabelY > 0;
+
+          if (!hitsSegment && !hitsLabel) continue;
+
+          const otherUnit = unitMap.get(otherUnitId)!;
+          const signedDist = (ocx - geom.sx) * nx + (ocy - geom.sy) * ny;
+          const side = signedDist >= 0 ? 1 : -1;
+
+          const segPush = hitsSegment
+            ? Math.max(
+                14,
+                (Math.abs(nx) * oRect.w + Math.abs(ny) * oRect.h) * 0.25 + 10
+              )
+            : 0;
+          const lblPush = hitsLabel ? Math.min(ovLabelX, ovLabelY) * 0.65 + 6 : 0;
+          const push = Math.min(56, Math.max(segPush, lblPush));
+
+          if (!otherUnit.pinned) {
+            otherUnit.x += nx * side * push;
+            otherUnit.y += ny * side * push;
+            edgeMoved = true;
+            anyUnitMoved = true;
+          }
         }
+      }
 
-        const oRect = getLiveNodeRect(otherNode.id);
-        if (!oRect) continue;
+      if (!edgeMoved) break;
 
-        const ocx = oRect.x + oRect.w / 2;
-        const ocy = oRect.y + oRect.h / 2;
-
-        const hitsSegment = segmentIntersectsRect(
-          geom.sx,
-          geom.sy,
-          geom.tx,
-          geom.ty,
-          oRect,
-          EDGE_SEG_MARGIN
-        );
-
-        const ovLabelX = hasLabel
-          ? oRect.w / 2 + halfLW + EDGE_LBL_MARGIN - Math.abs(ocx - geom.mx)
-          : -1;
-        const ovLabelY = hasLabel
-          ? oRect.h / 2 + halfLH + EDGE_LBL_MARGIN - Math.abs(ocy - geom.my)
-          : -1;
-        const hitsLabel = ovLabelX > 0 && ovLabelY > 0;
-
-        if (!hitsSegment && !hitsLabel) continue;
-
-        const otherUnit = unitMap.get(otherUnitId)!;
-        const signedDist = (ocx - geom.sx) * nx + (ocy - geom.sy) * ny;
-        const side = signedDist >= 0 ? 1 : -1;
-
-        const segPush = hitsSegment
-          ? Math.max(
-              8,
-              (Math.abs(nx) * oRect.w + Math.abs(ny) * oRect.h) * 0.14 + 6
-            )
-          : 0;
-        const lblPush = hitsLabel ? Math.min(ovLabelX, ovLabelY) * 0.5 + 4 : 0;
-        const push = Math.min(24, Math.max(segPush, lblPush));
-
-        if (!otherUnit.pinned) {
-          otherUnit.x += nx * side * push;
-          otherUnit.y += ny * side * push;
-          edgeMoved = true;
-          anyUnitMoved = true;
-        }
+      // 押し出し直後にユニット間重なりを即座に解消して整合させる
+      for (let k = 0; k < 60; k++) {
+        if (!resolveUnitPairPass()) break;
       }
     }
 
-    if (!edgeMoved) break;
-
-    // 押し出し直後にユニット間重なりを即座に解消して整合させる
-    for (let k = 0; k < 20; k++) {
+    // 最後にユニット間の重なりが確実にゼロになるまで仕上げる
+    for (let k = 0; k < 120; k++) {
       if (!resolveUnitPairPass()) break;
     }
   }
@@ -1612,27 +1838,84 @@ function resolveFreeOverlaps(
     shiftY = minUnitY < 24 ? Math.ceil(24 - minUnitY) : 0;
   }
 
-  for (const u of units) {
-    const dx = Math.round(u.x - u.origX + shiftX);
-    const dy = Math.round(u.y - u.origY + shiftY);
-    for (const mid of u.memberIds) {
-      const p = posMap.get(mid)!;
-      posMap.set(mid, { x: p.x + dx, y: p.y + dy });
-    }
-  }
-
-  const updated = nodes.map((n) => {
-    if (n.data.kind === 'group') return n;
-    const p = posMap.get(n.id);
-    return p ? { ...n, position: p } : n;
-  });
-
-  return fitGroupsToLinkedNodes(updated, entityMap);
+  applyUnitDeltasToPosMap(units, posMap, shiftX, shiftY);
+  return applyPosMapAndFitGroups(nodes, posMap, entityMap, standaloneGroupIds);
 }
 
 /**
- * 配置モード（radial / circle / affiliation / free）のルールに則って被りを解消する。
+ * 実際の可視要素（カード同士、グループ枠同士、グループ枠と非所属カード）に
+ * 視覚的な重なりが残っているか検査する（兼任ノードを共有する2枠間の重なりは正当として除外）。
+ */
+function hasVisualOverlapRemaining(
+  nodes: AppEcoNode[],
+  entityMap: Map<string, EntityProfile>
+): boolean {
+  const { hiddenByCollapsedGroup } = getCollapsedGroupInfo(nodes);
+  const cards = nodes.filter(
+    (n) => n.data.kind !== 'group' && !hiddenByCollapsedGroup.has(n.id)
+  );
+  const groups = nodes.filter((n) => n.data.kind === 'group');
+
+  const rectOf = (n: AppEcoNode): Rect => {
+    const d = getEcoNodeDimensions(n, entityMap);
+    return { x: n.position.x, y: n.position.y, w: d.width, h: d.height };
+  };
+
+  const intersects = (a: Rect, b: Rect) =>
+    a.x < b.x + b.w &&
+    a.x + a.w > b.x &&
+    a.y < b.y + b.h &&
+    a.y + a.h > b.y;
+
+  // 1. カード同士の重なり
+  const cardRects = cards.map((c) => ({ node: c, rect: rectOf(c) }));
+  for (let i = 0; i < cardRects.length; i++) {
+    for (let j = i + 1; j < cardRects.length; j++) {
+      if (intersects(cardRects[i].rect, cardRects[j].rect)) return true;
+    }
+  }
+
+  // 兼任ノードを共有するグループ枠ペアを事前収集
+  const sharedGroupPairs = new Set<string>();
+  for (const c of cards) {
+    const gids = getNodeLinkedGroupIds(c.data);
+    for (let i = 0; i < gids.length; i++) {
+      for (let j = i + 1; j < gids.length; j++) {
+        sharedGroupPairs.add(makePairKey(gids[i], gids[j]));
+      }
+    }
+  }
+
+  // 2. グループ枠同士の重なり（兼任共有ペアは除く）
+  const groupRects = groups.map((g) => ({ node: g, rect: rectOf(g) }));
+  for (let i = 0; i < groupRects.length; i++) {
+    for (let j = i + 1; j < groupRects.length; j++) {
+      if (
+        sharedGroupPairs.has(
+          makePairKey(groupRects[i].node.id, groupRects[j].node.id)
+        )
+      ) {
+        continue;
+      }
+      if (intersects(groupRects[i].rect, groupRects[j].rect)) return true;
+    }
+  }
+
+  // 3. グループ枠と非所属カードの重なり
+  for (const g of groupRects) {
+    for (const c of cardRects) {
+      if (getNodeLinkedGroupIds(c.node.data).includes(g.node.id)) continue;
+      if (intersects(g.rect, c.rect)) return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * 配置モード（radial / circle / affiliation / genogram / force / free）のルールに則って被りを解消する。
  * すでにルールに則って重なりが解消されている状態では一切動かさない（完全べき等）。
+ * モード固有の解消後に視覚的な重なりが残っていた場合は安全ネットで確実に解消する。
  */
 export function resolveEcoNodeOverlaps(
   nodes: AppEcoNode[],
@@ -1642,33 +1925,60 @@ export function resolveEcoNodeOverlaps(
   options: ResolveOverlapOptions = {}
 ): AppEcoNode[] {
   const mode = options.layoutMode ?? 'free';
+  let result: AppEcoNode[];
 
   if (mode === 'radial') {
-    return resolveRadialOverlaps(
+    result = resolveRadialOverlaps(
       nodes,
       edges,
       entityMap,
       padding,
       options.focusNodeId
     );
-  }
-  if (mode === 'circle') {
-    return resolveCircleOverlaps(nodes, edges, entityMap, padding);
-  }
-  if (mode === 'affiliation') {
-    return resolveAffiliationOverlaps(nodes, edges, entityMap, padding);
-  }
-  if (mode === 'genogram') {
-    return resolveGenogramOverlaps(nodes, edges, entityMap, padding);
+  } else if (mode === 'circle') {
+    result = resolveCircleOverlaps(nodes, edges, entityMap, padding);
+  } else if (mode === 'affiliation') {
+    result = resolveAffiliationOverlaps(nodes, edges, entityMap, padding);
+  } else if (mode === 'genogram') {
+    result = resolveGenogramOverlaps(nodes, edges, entityMap, padding);
+  } else if (mode === 'force') {
+    const focusPinned =
+      options.pinnedNodeIds ??
+      new Set(
+        nodes
+          .filter((n) => n.data.kind !== 'group' && n.data.isFocus)
+          .map((n) => n.id)
+      );
+    result = resolveFreeOverlaps(
+      nodes,
+      edges,
+      entityMap,
+      padding,
+      focusPinned
+    );
+  } else {
+    result = resolveFreeOverlaps(
+      nodes,
+      edges,
+      entityMap,
+      padding,
+      options.pinnedNodeIds ?? new Set<string>()
+    );
   }
 
-  return resolveFreeOverlaps(
-    nodes,
-    edges,
-    entityMap,
-    padding,
-    options.pinnedNodeIds ?? new Set<string>()
-  );
+  // 全モード共通の安全ネット：視覚的な重なりが1箇所でも残っていれば最小限の分離で確実に解消する
+  if (hasVisualOverlapRemaining(result, entityMap)) {
+    result = resolveFreeOverlaps(
+      result,
+      edges,
+      entityMap,
+      Math.max(18, padding),
+      options.pinnedNodeIds ?? new Set<string>(),
+      true
+    );
+  }
+
+  return result;
 }
 
 /**
@@ -2121,14 +2431,22 @@ export function computeRadialEcoLayout(
       focusDim.height / 2 + gapY + maxRowH + GROUP_PAD_BOTTOM;
   }
 
-  // 外部クラスタを構築（中心人物と同枠メンバーは除外）
+  // 外部クラスタを構築（中心人物と同枠メンバーおよび中心枠自体は除外）
   const excludeIds = new Set<string>([focusNode.id, ...sameGroupMemberIds]);
+  const excludeGroupIds = focusGroupId ? new Set<string>([focusGroupId]) : undefined;
   const clusters = buildGroupClusters(
     nodes,
     edges,
     entityMap,
     2,
-    excludeIds
+    excludeIds,
+    excludeGroupIds
+  );
+  const { collapsedMembers } = getCollapsedGroupInfo(nodes);
+  const standaloneGroupIds = new Set(
+    clusters
+      .filter((c) => c.isStandaloneGroup && c.groupId)
+      .map((c) => c.groupId!)
   );
 
   if (clusters.length === 0) {
@@ -2206,6 +2524,15 @@ export function computeRadialEcoLayout(
     const originY = Math.round(cy - c.height / 2);
     clusterCenterMap.set(c.id, { x: cx, y: cy });
     clusterOrigins.set(c.id, { x: originX, y: originY });
+    if (c.isStandaloneGroup && c.groupId && c.groupNode) {
+      const dx = originX - c.groupNode.position.x;
+      const dy = originY - c.groupNode.position.y;
+      posMap.set(c.groupId, { x: originX, y: originY });
+      for (const m of collapsedMembers.get(c.groupId) ?? []) {
+        posMap.set(m.id, { x: Math.round(m.position.x + dx), y: Math.round(m.position.y + dy) });
+      }
+      return;
+    }
     for (const m of c.members) {
       const off = c.localOffsets.get(m.id)!;
       posMap.set(m.id, {
@@ -2320,6 +2647,7 @@ export function computeRadialEcoLayout(
   optimizeClusterInnerOrders(clusters, clusterOrigins, posMap, edges, entityMap, 2);
 
   const placed = nodes.map((n) => {
+    if (n.data.kind === 'group' && !standaloneGroupIds.has(n.id)) return n;
     const p = posMap.get(n.id);
     return p ? { ...n, position: p } : n;
   });
@@ -2342,19 +2670,30 @@ export function computeCircleEcoLayout(
   edges: AppEcoEdge[],
   entityMap: Map<string, EntityProfile>
 ): AppEcoNode[] {
-  const cardNodes = nodes.filter((n) => n.data.kind !== 'group');
-  if (cardNodes.length === 0) return nodes;
-
+  const { collapsedMembers } = getCollapsedGroupInfo(nodes);
   const rawClusters = buildGroupClusters(nodes, edges, entityMap, 2);
+  if (rawClusters.length === 0) return nodes;
+
   const clusters = optimizeCircleClusterOrder(rawClusters, edges);
+  const standaloneGroupIds = new Set(
+    clusters
+      .filter((c) => c.isStandaloneGroup && c.groupId)
+      .map((c) => c.groupId!)
+  );
 
   const nodeToUnit = new Map<string, string>();
   const unitStubs: UnitRect[] = clusters.map((c) => {
     const uid = c.groupId ?? c.members[0].id;
     for (const m of c.members) nodeToUnit.set(m.id, uid);
+    if (c.isStandaloneGroup && c.groupId) {
+      for (const m of collapsedMembers.get(c.groupId) ?? []) {
+        nodeToUnit.set(m.id, uid);
+      }
+    }
     return {
       id: uid,
       groupId: c.groupId,
+      isStandaloneGroup: c.isStandaloneGroup,
       memberIds: c.members.map((m) => m.id),
       pinned: false,
       origX: 0,
@@ -2382,8 +2721,8 @@ export function computeCircleEcoLayout(
     startAngle,
     DEFAULT_OVERLAP_PADDING
   );
-  const cx = radius + 240;
-  const cy = radius + 200;
+  const cx = Math.round(radius + 240);
+  const cy = Math.round(radius + 200);
 
   const posMap = new Map<string, { x: number; y: number }>();
   const clusterOrigins = new Map<string, { x: number; y: number }>();
@@ -2392,6 +2731,15 @@ export function computeCircleEcoLayout(
     const ox = Math.round(cx + radius * Math.cos(angle) - c.width / 2);
     const oy = Math.round(cy + radius * Math.sin(angle) - c.height / 2);
     clusterOrigins.set(c.id, { x: ox, y: oy });
+    if (c.isStandaloneGroup && c.groupId && c.groupNode) {
+      const dx = ox - c.groupNode.position.x;
+      const dy = oy - c.groupNode.position.y;
+      posMap.set(c.groupId, { x: ox, y: oy });
+      for (const m of collapsedMembers.get(c.groupId) ?? []) {
+        posMap.set(m.id, { x: Math.round(m.position.x + dx), y: Math.round(m.position.y + dy) });
+      }
+      return;
+    }
     for (const m of c.members) {
       const off = c.localOffsets.get(m.id)!;
       posMap.set(m.id, {
@@ -2405,6 +2753,7 @@ export function computeCircleEcoLayout(
   optimizeClusterInnerOrders(clusters, clusterOrigins, posMap, edges, entityMap, 2);
 
   const placed = nodes.map((n) => {
+    if (n.data.kind === 'group' && !standaloneGroupIds.has(n.id)) return n;
     const p = posMap.get(n.id);
     return p ? { ...n, position: p } : n;
   });
@@ -2425,18 +2774,22 @@ export function computeAffiliationGridLayout(
   edges: AppEcoEdge[],
   entityMap: Map<string, EntityProfile>
 ): AppEcoNode[] {
-  const cardNodes = nodes.filter((n) => n.data.kind !== 'group');
-  if (cardNodes.length === 0) return nodes;
-
+  const { collapsedGroupIds, hiddenByCollapsedGroup, collapsedMembers } =
+    getCollapsedGroupInfo(nodes);
   const groupNodeMap = new Map(
     nodes.filter((n) => n.data.kind === 'group').map((n) => [n.id, n])
   );
+  const cardNodes = nodes.filter(
+    (n) => n.data.kind !== 'group' && !hiddenByCollapsedGroup.has(n.id)
+  );
+  if (cardNodes.length === 0 && groupNodeMap.size === 0) return nodes;
+
   const membersByGroup = new Map<string, AppEcoNode[]>();
   const ungroupedByAff = new Map<string, AppEcoNode[]>();
 
   for (const n of cardNodes) {
     const gid = getPrimaryValidGroupId(n, groupNodeMap);
-    if (gid) {
+    if (gid && !collapsedGroupIds.has(gid)) {
       if (!membersByGroup.has(gid)) membersByGroup.set(gid, []);
       membersByGroup.get(gid)!.push(n);
     } else {
@@ -2448,6 +2801,7 @@ export function computeAffiliationGridLayout(
   }
 
   const rawClusters: LayoutCluster[] = [];
+  const standaloneGroupIds = new Set<string>();
   for (const [gid, members] of membersByGroup) {
     rawClusters.push(
       buildClusterLocalLayout(
@@ -2460,6 +2814,21 @@ export function computeAffiliationGridLayout(
         2
       )
     );
+  }
+  for (const [gid, gNode] of groupNodeMap) {
+    if (membersByGroup.has(gid)) continue;
+    const dim = getEcoNodeDimensions(gNode, entityMap);
+    rawClusters.push({
+      id: `grp_${gid}`,
+      groupId: gid,
+      groupNode: gNode,
+      isStandaloneGroup: true,
+      members: [],
+      localOffsets: new Map(),
+      width: dim.width,
+      height: dim.height,
+    });
+    standaloneGroupIds.add(gid);
   }
   for (const [aff, members] of ungroupedByAff) {
     rawClusters.push(
@@ -2481,6 +2850,11 @@ export function computeAffiliationGridLayout(
   const nodeToCol = new Map<string, string>();
   for (const c of clusters) {
     for (const m of c.members) nodeToCol.set(m.id, c.id);
+    if (c.isStandaloneGroup && c.groupId) {
+      for (const m of collapsedMembers.get(c.groupId) ?? []) {
+        nodeToCol.set(m.id, c.id);
+      }
+    }
   }
   const { pairEdgeLabel } = buildEdgeLabelMaps(edges, nodeToCol);
   const pairEdgeCount = new Map<string, number>();
@@ -2517,12 +2891,24 @@ export function computeAffiliationGridLayout(
     // 縦中央揃え
     const colY = startY + Math.round((maxColHeight - c.height) / 2);
     clusterOrigins.set(c.id, { x: curX, y: colY });
-    for (const m of c.members) {
-      const off = c.localOffsets.get(m.id)!;
-      posMap.set(m.id, {
-        x: Math.round(curX + off.dx),
-        y: Math.round(colY + off.dy),
-      });
+    if (c.isStandaloneGroup && c.groupId && c.groupNode) {
+      const dx = curX - c.groupNode.position.x;
+      const dy = colY - c.groupNode.position.y;
+      posMap.set(c.groupId, { x: Math.round(curX), y: Math.round(colY) });
+      for (const m of collapsedMembers.get(c.groupId) ?? []) {
+        posMap.set(m.id, {
+          x: Math.round(m.position.x + dx),
+          y: Math.round(m.position.y + dy),
+        });
+      }
+    } else {
+      for (const m of c.members) {
+        const off = c.localOffsets.get(m.id)!;
+        posMap.set(m.id, {
+          x: Math.round(curX + off.dx),
+          y: Math.round(colY + off.dy),
+        });
+      }
     }
     curX += c.width;
   });
@@ -2531,6 +2917,7 @@ export function computeAffiliationGridLayout(
   optimizeClusterInnerOrders(clusters, clusterOrigins, posMap, edges, entityMap, 2);
 
   const placed = nodes.map((n) => {
+    if (n.data.kind === 'group' && !standaloneGroupIds.has(n.id)) return n;
     const p = posMap.get(n.id);
     return p ? { ...n, position: p } : n;
   });
@@ -2611,7 +2998,8 @@ function inferNodeGenerations(
 /**
  * ジェノグラム（世代別・家系図）ルールに則った被り解消：
  * - 世代ごとの段（行）を維持し、同じ段内で重なるカード同士だけを X 軸方向に分離する。
- * - 上下の段同士が重なる場合のみ、下の段全体を Y 軸方向へ押し下げる。
+ * - 異なるグループ枠に属する隣接ノード間にはグループ枠の左右パディング分も考慮して余白を確保する。
+ * - 上下の段同士が重なる場合のみ、下の段全体を Y 軸方向へ押し下げる（グループ枠ヘッダーも考慮）。
  * - すでに重なりが無ければ一切動かさない（完全べき等）。
  */
 function resolveGenogramOverlaps(
@@ -2620,7 +3008,14 @@ function resolveGenogramOverlaps(
   entityMap: Map<string, EntityProfile>,
   padding: number
 ): AppEcoNode[] {
-  const cardNodes = nodes.filter((n) => n.data.kind !== 'group');
+  const { collapsedGroupIds, hiddenByCollapsedGroup } =
+    getCollapsedGroupInfo(nodes);
+  const groupNodeMap = new Map(
+    nodes.filter((n) => n.data.kind === 'group').map((n) => [n.id, n])
+  );
+  const cardNodes = nodes.filter(
+    (n) => n.data.kind !== 'group' && !hiddenByCollapsedGroup.has(n.id)
+  );
   if (cardNodes.length <= 1) {
     return fitGroupsToLinkedNodes(nodes, entityMap);
   }
@@ -2635,6 +3030,11 @@ function resolveGenogramOverlaps(
   const { pairEdgeLabel } = buildEdgeLabelMaps(edges, nodeToSelf);
   const genMap = inferNodeGenerations(cardNodes, edges, entityMap);
 
+  const getActiveGroupId = (n: AppEcoNode): string | undefined => {
+    const gid = getPrimaryValidGroupId(n, groupNodeMap);
+    return gid && !collapsedGroupIds.has(gid) ? gid : undefined;
+  };
+
   const rowsMap = new Map<number, AppEcoNode[]>();
   for (const n of cardNodes) {
     const g = genMap.get(n.id) ?? 0;
@@ -2644,7 +3044,7 @@ function resolveGenogramOverlaps(
 
   const sortedGens = Array.from(rowsMap.keys()).sort((a, b) => a - b);
 
-  // 1. 各世代段（行）内で X 方向に重なりを解消
+  // 1. 各世代段（行）内で X 方向に重なりを解消（異なるグループ枠の境界には枠パディングを加算）
   for (const g of sortedGens) {
     const row = [...rowsMap.get(g)!].sort(
       (a, b) => posMap.get(a.id)!.x - posMap.get(b.id)!.x
@@ -2665,14 +3065,21 @@ function resolveGenogramOverlaps(
         lbl
       );
 
-      const minCurrX = pp.x + pd.width + padX;
+      const prevGid = getActiveGroupId(prev);
+      const currGid = getActiveGroupId(curr);
+      const groupBoundaryPad =
+        prevGid !== currGid
+          ? (prevGid ? GROUP_PAD_X : 0) + (currGid ? GROUP_PAD_X : 0)
+          : 0;
+
+      const minCurrX = pp.x + pd.width + padX + groupBoundaryPad;
       if (cp.x < minCurrX) {
         posMap.set(curr.id, { x: Math.ceil(minCurrX), y: cp.y });
       }
     }
   }
 
-  // 2. 上下の世代段同士が縦に重なっている場合のみ、下の段を Y 方向に押し下げ
+  // 2. 上下の世代段同士が縦に重なっている場合のみ、下の段を Y 方向に押し下げ（枠ヘッダー込み）
   const minRowGap = Math.max(56, padding + 28);
   let prevRowMaxY = Number.NEGATIVE_INFINITY;
   for (const g of sortedGens) {
@@ -2682,11 +3089,17 @@ function resolveGenogramOverlaps(
     for (const n of row) {
       const p = posMap.get(n.id)!;
       const d = dimMap.get(n.id)!;
-      rowMinY = Math.min(rowMinY, p.y);
-      rowMaxY = Math.max(rowMaxY, p.y + d.height);
+      const gid = getActiveGroupId(n);
+      const topExt = gid ? getGroupPadTop(groupNodeMap.get(gid)) : 0;
+      const botExt = gid ? GROUP_PAD_BOTTOM : 0;
+      rowMinY = Math.min(rowMinY, p.y - topExt);
+      rowMaxY = Math.max(rowMaxY, p.y + d.height + botExt);
     }
 
-    if (prevRowMaxY > Number.NEGATIVE_INFINITY && rowMinY < prevRowMaxY + minRowGap) {
+    if (
+      prevRowMaxY > Number.NEGATIVE_INFINITY &&
+      rowMinY < prevRowMaxY + minRowGap
+    ) {
       const shiftY = Math.ceil(prevRowMaxY + minRowGap - rowMinY);
       for (const n of row) {
         const p = posMap.get(n.id)!;
@@ -2711,6 +3124,7 @@ function resolveGenogramOverlaps(
  * ジェノグラム（世代別・家系図）レイアウト：
  * - 祖父母(-2) → 親(-1) → 本人(0) → 子(+1) → 孫(+2) の世代ごとに横段で整列。
  * - 婚姻・事実婚・別居・離婚のパートナー同士は同じ段で隣り合わせに配置。
+ * - 同じグループ枠のメンバーは同じ段内で隣接させ、グループ枠同士の交差・重なりを防ぐ。
  * - 子世代は親ノード（または両親の中点）の真下付近へ寄せて交差を最小化。
  */
 export function computeGenogramLayout(
@@ -2718,8 +3132,20 @@ export function computeGenogramLayout(
   edges: AppEcoEdge[],
   entityMap: Map<string, EntityProfile>
 ): AppEcoNode[] {
-  const cardNodes = nodes.filter((n) => n.data.kind !== 'group');
+  const { collapsedGroupIds, hiddenByCollapsedGroup } =
+    getCollapsedGroupInfo(nodes);
+  const groupNodeMap = new Map(
+    nodes.filter((n) => n.data.kind === 'group').map((n) => [n.id, n])
+  );
+  const cardNodes = nodes.filter(
+    (n) => n.data.kind !== 'group' && !hiddenByCollapsedGroup.has(n.id)
+  );
   if (cardNodes.length === 0) return nodes;
+
+  const getActiveGroupId = (n: AppEcoNode): string | undefined => {
+    const gid = getPrimaryValidGroupId(n, groupNodeMap);
+    return gid && !collapsedGroupIds.has(gid) ? gid : undefined;
+  };
 
   const dimMap = new Map<string, { width: number; height: number }>(
     cardNodes.map((n) => [n.id, getEcoNodeDimensions(n, entityMap)])
@@ -2756,6 +3182,20 @@ export function computeGenogramLayout(
   const rowGap = 72;
   let curY = 80;
 
+  // グループ枠の一貫した左右順を決める（中心人物を含む枠を左寄り）
+  const groupOrder = new Map<string, number>();
+  let nextGroupOrd = 0;
+  for (const n of cardNodes) {
+    if (n.data.isFocus) {
+      const gid = getActiveGroupId(n);
+      if (gid && !groupOrder.has(gid)) groupOrder.set(gid, nextGroupOrd++);
+    }
+  }
+  for (const n of cardNodes) {
+    const gid = getActiveGroupId(n);
+    if (gid && !groupOrder.has(gid)) groupOrder.set(gid, nextGroupOrd++);
+  }
+
   for (const g of sortedGens) {
     const rowNodes = rowsMap.get(g)!;
     const rowIdSet = new Set(rowNodes.map((n) => n.id));
@@ -2787,7 +3227,7 @@ export function computeGenogramLayout(
       units.push(group);
     }
 
-    // 親の平均 X 座標（すでに配置済みの親がいれば）でソートして交差を最小化
+    // 親の平均 X 座標（すでに配置済みの親がいれば）でソートし、無ければグループ枠ごとにまとめて枠の交差を防ぐ
     const desiredCenterX = (group: AppEcoNode[]): number => {
       const parentXs: number[] = [];
       for (const m of group) {
@@ -2803,10 +3243,23 @@ export function computeGenogramLayout(
       return Number.POSITIVE_INFINITY;
     };
 
+    const unitGroupOrder = (group: AppEcoNode[]): number => {
+      for (const m of group) {
+        const gid = getActiveGroupId(m);
+        if (gid !== undefined && groupOrder.has(gid)) {
+          return groupOrder.get(gid)!;
+        }
+      }
+      return 9999;
+    };
+
     units.sort((a, b) => {
       const xa = desiredCenterX(a);
       const xb = desiredCenterX(b);
       if (xa !== xb) return xa - xb;
+      const ga = unitGroupOrder(a);
+      const gb = unitGroupOrder(b);
+      if (ga !== gb) return ga - gb;
       const aFocus = a.some((n) => n.data.isFocus) ? 0 : 1;
       const bFocus = b.some((n) => n.data.isFocus) ? 0 : 1;
       return aFocus - bFocus;
@@ -2814,8 +3267,17 @@ export function computeGenogramLayout(
 
     const orderedRow = units.flat();
     const rowMaxH = Math.max(...orderedRow.map((n) => dimMap.get(n.id)!.height));
+    const rowHasGroup = orderedRow.some((n) => getActiveGroupId(n) !== undefined);
+    const maxTopPad = rowHasGroup
+      ? Math.max(
+          ...orderedRow.map((n) => {
+            const gid = getActiveGroupId(n);
+            return gid ? getGroupPadTop(groupNodeMap.get(gid)) : 0;
+          })
+        )
+      : 0;
 
-    // 行全体の横幅を計算して中央揃え（x=760 基準）
+    // 行全体の横幅を計算して中央揃え（x=760 基準、異グループ境界には枠パディングを加算）
     const xs: number[] = [0];
     for (let i = 1; i < orderedRow.length; i++) {
       const prev = orderedRow[i - 1];
@@ -2824,11 +3286,22 @@ export function computeGenogramLayout(
       const lbl = pairEdgeLabel.get(makePairKey(prev.id, curr.id));
       const { padX } = getRequiredPairPadding(
         { x: 0, y: 0, w: pd.width, h: pd.height },
-        { x: pd.width + 60, y: 0, w: dimMap.get(curr.id)!.width, h: dimMap.get(curr.id)!.height },
+        {
+          x: pd.width + 60,
+          y: 0,
+          w: dimMap.get(curr.id)!.width,
+          h: dimMap.get(curr.id)!.height,
+        },
         DEFAULT_OVERLAP_PADDING,
         lbl
       );
-      xs.push(xs[i - 1] + pd.width + padX);
+      const prevGid = getActiveGroupId(prev);
+      const currGid = getActiveGroupId(curr);
+      const groupBoundaryPad =
+        prevGid !== currGid
+          ? (prevGid ? GROUP_PAD_X : 0) + (currGid ? GROUP_PAD_X : 0)
+          : 0;
+      xs.push(xs[i - 1] + pd.width + padX + groupBoundaryPad);
     }
 
     const lastNode = orderedRow[orderedRow.length - 1];
@@ -2836,15 +3309,16 @@ export function computeGenogramLayout(
       xs[xs.length - 1] + dimMap.get(lastNode.id)!.width;
     const startX = Math.round(760 - totalRowW / 2);
 
+    const rowTopY = curY + maxTopPad;
     orderedRow.forEach((n, idx) => {
       const d = dimMap.get(n.id)!;
       posMap.set(n.id, {
         x: Math.round(startX + xs[idx]),
-        y: Math.round(curY + (rowMaxH - d.height) / 2),
+        y: Math.round(rowTopY + (rowMaxH - d.height) / 2),
       });
     });
 
-    curY += rowMaxH + rowGap;
+    curY = rowTopY + rowMaxH + (rowHasGroup ? GROUP_PAD_BOTTOM : 0) + rowGap;
   }
 
   const placed = nodes.map((n) => {
@@ -2859,27 +3333,38 @@ export function computeGenogramLayout(
 
 /**
  * 力学モデル（Force-directed）自動配置
- * 強い絆・親密な関係ほど近くに集まり、対立や疎遠・無関係なノードは自然に離れる。
- * 最後に重なり解消とグループ枠フィットを行って読みやすく仕上げる。
+ * - グループ枠（陣営・世帯）を1つのクラスタ剛体として保ったまま力学シミュレーションを行うため、
+ *   同じ枠のメンバーが散り散りになって枠が巨大化・重なり崩壊するのを防ぐ。
+ * - 強い絆・親密な関係ほど近くに集まり、対立や疎遠・無関係なクラスタは自然に離れる。
+ * - 枠内メンバー順も外部接続に合わせて最適化し、最後に重なり解消と枠フィットで仕上げる。
  */
 export function computeForceEcoLayout(
   nodes: AppEcoNode[],
   edges: AppEcoEdge[],
   entityMap: Map<string, EntityProfile>
 ): AppEcoNode[] {
-  const cardNodes = nodes.filter((n) => n.data.kind !== 'group');
-  if (cardNodes.length <= 1) return nodes;
+  const { collapsedMembers } = getCollapsedGroupInfo(nodes);
+  const clusters = buildGroupClusters(nodes, edges, entityMap, 2);
+  if (clusters.length <= 1) {
+    return fitGroupsToLinkedNodes(nodes, entityMap);
+  }
 
-  const dimMap = new Map(
-    cardNodes.map((n) => [n.id, getEcoNodeDimensions(n, entityMap)])
+  const standaloneGroupIds = new Set(
+    clusters
+      .filter((c) => c.isStandaloneGroup && c.groupId)
+      .map((c) => c.groupId!)
   );
 
   // 初期位置を円上に決定的に配置（再現性確保）
   const centerX = 760;
   const centerY = 480;
-  const initRadius = Math.max(260, cardNodes.length * 52);
+  const avgSpan =
+    clusters.reduce((s, c) => s + Math.max(c.width, c.height), 0) /
+    clusters.length;
+  const initRadius = Math.max(280, (clusters.length * avgSpan) / (2 * Math.PI) * 1.15);
 
   interface SimBody {
+    cluster: LayoutCluster;
     id: string;
     x: number;
     y: number;
@@ -2890,39 +3375,76 @@ export function computeForceEcoLayout(
     pinned: boolean;
   }
 
-  const bodies: SimBody[] = cardNodes.map((n, i) => {
-    const dim = dimMap.get(n.id)!;
-    const isFocus = Boolean(n.data.isFocus);
-    const angle = (2 * Math.PI * i) / cardNodes.length - Math.PI / 2;
+  const bodies: SimBody[] = clusters.map((c, i) => {
+    const hasFocus = c.members.some((m) => Boolean(m.data.isFocus));
+    const angle = (2 * Math.PI * i) / clusters.length - Math.PI / 2;
     return {
-      id: n.id,
-      x: isFocus ? centerX : centerX + Math.cos(angle) * initRadius,
-      y: isFocus ? centerY : centerY + Math.sin(angle) * initRadius,
+      cluster: c,
+      id: c.id,
+      x: hasFocus ? centerX : centerX + Math.cos(angle) * initRadius,
+      y: hasFocus ? centerY : centerY + Math.sin(angle) * initRadius,
       vx: 0,
       vy: 0,
-      w: dim.width,
-      h: dim.height,
-      pinned: isFocus,
+      w: c.width,
+      h: c.height,
+      pinned: hasFocus,
     };
   });
 
-  const bodyById = new Map(bodies.map((b) => [b.id, b]));
-  const validEdges = edges.filter(
-    (e) =>
-      e.source !== e.target &&
-      bodyById.has(e.source) &&
-      bodyById.has(e.target)
-  );
+  const nodeToClusterId = new Map<string, string>();
+  for (const c of clusters) {
+    for (const m of c.members) nodeToClusterId.set(m.id, c.id);
+    if (c.isStandaloneGroup && c.groupId) {
+      for (const m of collapsedMembers.get(c.groupId) ?? []) {
+        nodeToClusterId.set(m.id, c.id);
+      }
+    }
+  }
 
-  const iterations = 160;
-  const repulsionK = 240000;
+  const bodyById = new Map(bodies.map((b) => [b.id, b]));
+
+  // クラスタ間のエッジを集約（複数接続があるクラスタ同士はより強く引き合う）
+  interface ClusterEdge {
+    aId: string;
+    bId: string;
+    maxStrength: number;
+    count: number;
+    allTension: boolean;
+  }
+  const clusterEdgeMap = new Map<string, ClusterEdge>();
+  for (const e of edges) {
+    const ca = nodeToClusterId.get(e.source);
+    const cb = nodeToClusterId.get(e.target);
+    if (!ca || !cb || ca === cb) continue;
+    const key = makePairKey(ca, cb);
+    const strength = e.data?.strength ?? 3;
+    const isTension = (e.data?.relationType ?? 'neutral') === 'tension';
+    const prev = clusterEdgeMap.get(key);
+    if (!prev) {
+      clusterEdgeMap.set(key, {
+        aId: ca,
+        bId: cb,
+        maxStrength: strength,
+        count: 1,
+        allTension: isTension,
+      });
+    } else {
+      prev.maxStrength = Math.max(prev.maxStrength, strength);
+      prev.count += 1;
+      prev.allTension = prev.allTension && isTension;
+    }
+  }
+  const validEdges = Array.from(clusterEdgeMap.values());
+
+  const iterations = 180;
+  const repulsionK = 280000;
   const gravityK = 0.015;
 
   for (let iter = 0; iter < iterations; iter++) {
     const cooling = 1 - iter / iterations;
     const stepScale = 0.35 + 0.65 * cooling;
 
-    // 1. 全ペア間のクーロン斥力
+    // 1. 全ペア間のクーロン斥力＋矩形サイズに応じた近接反発
     for (let i = 0; i < bodies.length; i++) {
       for (let j = i + 1; j < bodies.length; j++) {
         const a = bodies[i];
@@ -2935,10 +3457,11 @@ export function computeForceEcoLayout(
           dx = (j - i) * 2;
           dy = 2;
         }
-        const minSep = (a.w + b.w) * 0.45 + 90;
+        const minSep =
+          Math.hypot((a.w + b.w) * 0.5, (a.h + b.h) * 0.5) * 0.72 + 70;
         const force =
           repulsionK / distSq +
-          (dist < minSep ? (minSep - dist) * 0.35 : 0);
+          (dist < minSep ? (minSep - dist) * 0.45 : 0);
         const fx = (dx / dist) * force;
         const fy = (dy / dist) * force;
         if (!a.pinned) {
@@ -2952,24 +3475,21 @@ export function computeForceEcoLayout(
       }
     }
 
-    // 2. エッジによるバネ引力（強度が高いほど短く強く引き寄せる、緊張・対立はやや距離を保つ）
-    for (const e of validEdges) {
-      const a = bodyById.get(e.source)!;
-      const b = bodyById.get(e.target)!;
+    // 2. クラスタ間エッジによるバネ引力
+    for (const ce of validEdges) {
+      const a = bodyById.get(ce.aId)!;
+      const b = bodyById.get(ce.bId)!;
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const dist = Math.hypot(dx, dy) || 1;
 
-      const strength = e.data?.strength ?? 3;
-      const rt = e.data?.relationType ?? 'neutral';
-      const isTension = rt === 'tension';
-      const baseLen = (a.w + b.w) * 0.5 + 140;
-      const idealLen = isTension
-        ? baseLen + 150
-        : Math.max(240, baseLen + (5 - strength) * 38);
-      const springK = isTension
+      const baseLen = (a.w + b.w) * 0.5 + 120;
+      const idealLen = ce.allTension
+        ? baseLen + 140
+        : Math.max(240, baseLen + (5 - ce.maxStrength) * 34);
+      const springK = ce.allTension
         ? 0.015
-        : 0.025 + strength * 0.012;
+        : Math.min(0.11, 0.025 + ce.maxStrength * 0.012 + (ce.count - 1) * 0.008);
 
       const delta = dist - idealLen;
       const fx = (dx / dist) * delta * springK;
@@ -2993,7 +3513,7 @@ export function computeForceEcoLayout(
       b.vx *= 0.82;
       b.vy *= 0.82;
 
-      const maxMove = 45 * stepScale;
+      const maxMove = 48 * stepScale;
       const speed = Math.hypot(b.vx, b.vy);
       if (speed > maxMove) {
         b.vx = (b.vx / speed) * maxMove;
@@ -3004,23 +3524,47 @@ export function computeForceEcoLayout(
     }
   }
 
-  const posMap = new Map(
-    bodies.map((b) => [
-      b.id,
-      {
-        x: Math.round(b.x - b.w / 2),
-        y: Math.round(b.y - b.h / 2),
-      },
-    ])
-  );
+  const posMap = new Map<string, { x: number; y: number }>();
+  const clusterOrigins = new Map<string, { x: number; y: number }>();
+  for (const b of bodies) {
+    const c = b.cluster;
+    const ox = Math.round(b.x - c.width / 2);
+    const oy = Math.round(b.y - c.height / 2);
+    clusterOrigins.set(c.id, { x: ox, y: oy });
+    if (c.isStandaloneGroup && c.groupId && c.groupNode) {
+      const dx = ox - c.groupNode.position.x;
+      const dy = oy - c.groupNode.position.y;
+      posMap.set(c.groupId, { x: ox, y: oy });
+      for (const m of collapsedMembers.get(c.groupId) ?? []) {
+        posMap.set(m.id, {
+          x: Math.round(m.position.x + dx),
+          y: Math.round(m.position.y + dy),
+        });
+      }
+    } else {
+      for (const m of c.members) {
+        const off = c.localOffsets.get(m.id)!;
+        posMap.set(m.id, {
+          x: Math.round(ox + off.dx),
+          y: Math.round(oy + off.dy),
+        });
+      }
+    }
+  }
+
+  // グループ枠内のメンバー並び順も外部接続に合わせて最適化
+  optimizeClusterInnerOrders(clusters, clusterOrigins, posMap, edges, entityMap, 2);
 
   const placed = nodes.map((n) => {
+    if (n.data.kind === 'group' && !standaloneGroupIds.has(n.id)) return n;
     const p = posMap.get(n.id);
     return p ? { ...n, position: p } : n;
   });
 
   const pinnedIds = new Set(
-    cardNodes.filter((n) => n.data.isFocus).map((n) => n.id)
+    nodes
+      .filter((n) => n.data.kind !== 'group' && n.data.isFocus)
+      .map((n) => n.id)
   );
 
   return resolveEcoNodeOverlaps(placed, edges, entityMap, DEFAULT_OVERLAP_PADDING, {
