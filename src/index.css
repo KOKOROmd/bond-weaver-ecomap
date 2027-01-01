@@ -107,11 +107,14 @@
 }
 
 /* 陣営・グループ枠は上部ヘッダーと選択中のリサイズハンドルのみクリック・操作可能にする */
-.react-flow__node-groupFrame {
+.react-flow__node.react-flow__node-groupFrame,
+.react-flow__node.react-flow__node-groupFrame.draggable,
+.react-flow__node.react-flow__node-groupFrame.selectable {
   pointer-events: none !important;
+  cursor: default !important;
 }
-.react-flow__node-groupFrame .group-frame-header,
-.react-flow__node-groupFrame .react-flow__resize-control {
+.react-flow__node.react-flow__node-groupFrame .group-frame-header,
+.react-flow__node.react-flow__node-groupFrame .react-flow__resize-control {
   pointer-events: auto !important;
 }
 

@@ -13,6 +13,7 @@ export const GroupFrameNode = memo(
     const theme = ACCENT_COLORS[data.color ?? 'sky'] ?? ACCENT_COLORS.sky;
     const updateGroupDimensions = useEcoMapStore((s) => s.updateGroupDimensions);
     const fitGroupToMembers = useEcoMapStore((s) => s.fitGroupToMembers);
+    const setSelectedNodeId = useEcoMapStore((s) => s.setSelectedNodeId);
 
     const project = useEcoMapStore(
       (s) => s.projects.find((p) => p.id === s.activeProjectId) ?? s.projects[0]
@@ -64,6 +65,10 @@ export const GroupFrameNode = memo(
 
         {/* 枠上部ヘッダー：ここをクリック・ドラッグしたときのみ枠を選択・移動できる */}
         <div
+          onClick={(e) => {
+            e.stopPropagation();
+            setSelectedNodeId(id);
+          }}
           className={`group-frame-header pointer-events-auto cursor-grab active:cursor-grabbing flex flex-col gap-1 rounded-t-xl px-3.5 py-2 border-b ${
             isLight ? 'border-slate-200/80' : 'border-white/10'
           } ${headerBg}`}

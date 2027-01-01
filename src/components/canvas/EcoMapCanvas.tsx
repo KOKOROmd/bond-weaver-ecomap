@@ -471,7 +471,14 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
   const styledNodes: AppEcoNode[] = useMemo(() => {
     return board.nodes.map((node) => {
       if (node.data.kind === 'group') {
-        return { ...node, zIndex: -10, dragHandle: '.group-frame-header' };
+        return {
+          ...node,
+          zIndex: -10,
+          dragHandle: '.group-frame-header',
+          selectable: false,
+          selected: node.id === selectedNodeId,
+          style: { ...node.style, pointerEvents: 'none' as const },
+        };
       }
       const isSelected = node.selected || node.id === selectedNodeId;
       const isHovered = node.id === hoveredNodeId;
@@ -1071,9 +1078,17 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
             setHoveredNodeId(null);
           }
         }}
-        onNodeClick={(_e, node) => {
+        onNodeClick={(e, node) => {
           setContextMenu(null);
-          if (connectMode && node.data.kind !== 'group') {
+          if (node.data.kind === 'group') {
+            const targetEl = e.target as HTMLElement | null;
+            if (!targetEl?.closest('.group-frame-header')) {
+              return;
+            }
+            setSelectedNodeId(node.id);
+            return;
+          }
+          if (connectMode) {
             handleConnectClickOnNode(node.id);
             return;
           }
