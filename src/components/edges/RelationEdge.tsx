@@ -6,12 +6,14 @@ import {
   getBezierPath,
   getSmoothStepPath,
   getStraightPath,
+  useInternalNode,
   type EdgeProps,
 } from '@xyflow/react';
 import { Unlink } from 'lucide-react';
 import type { AppEcoEdge } from '../../types/ecomap';
 import { useEcoMapStore } from '../../store/useEcoMapStore';
 import { ACCENT_COLORS, RELATION_TYPE_META, UI_THEMES } from '../../utils/colors';
+import { getEdgeSidePoint, resolveBestEdgeSides } from '../../utils/edgeGeometry';
 
 export interface EdgeRenderMeta {
   sourceOffset?: number;
@@ -174,6 +176,8 @@ function computeLinearPoint(
 export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
   const {
     id,
+    source,
+    target,
     sourceX,
     sourceY,
     targetX,
@@ -186,6 +190,9 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
     data,
     selected,
   } = props;
+
+  const sourceInternalNode = useInternalNode(source);
+  const targetInternalNode = useInternalNode(target);
 
   const [hovered, setHovered] = useState(false);
   const deleteEdge = useEcoMapStore((s) => s.deleteEdge);
@@ -210,19 +217,70 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
     !effectiveSelected &&
     !effectiveHovered;
 
-  // 辺に沿った接続点の自動分散オフセットを適用
-  const [adjSourceX, adjSourceY] = applySideOffset(
-    sourceX,
-    sourceY,
-    sourcePosition,
-    meta?.sourceOffset ?? 0
-  );
-  const [adjTargetX, adjTargetY] = applySideOffset(
-    targetX,
-    targetY,
-    targetPosition,
-    meta?.targetOffset ?? 0
-  );
+  // リアルタイムで両ノードの実際の描画矩形から最適な接続辺（上下左右）と接続点座標を自動算出
+  let effectiveSourcePos: Position = sourcePosition;
+  let effectiveTargetPos: Position = targetPosition;
+  let adjSourceX: number;
+  let adjSourceY: number;
+  let adjTargetX: number;
+  let adjTargetY: number;
+
+  const srcW = sourceInternalNode?.measured?.width;
+  const srcH = sourceInternalNode?.measured?.height;
+  const tgtW = targetInternalNode?.measured?.width;
+  const tgtH = targetInternalNode?.measured?.height;
+
+  if (
+    sourceInternalNode &&
+    targetInternalNode &&
+    srcW &&
+    srcH &&
+    tgtW &&
+    tgtH
+  ) {
+    const srcRect = {
+      x: sourceInternalNode.internals.positionAbsolute.x,
+      y: sourceInternalNode.internals.positionAbsolute.y,
+      w: srcW,
+      h: srcH,
+    };
+    const tgtRect = {
+      x: targetInternalNode.internals.positionAbsolute.x,
+      y: targetInternalNode.internals.positionAbsolute.y,
+      w: tgtW,
+      h: tgtH,
+    };
+    const sides = resolveBestEdgeSides(srcRect, tgtRect);
+    effectiveSourcePos = sides.sourcePos;
+    effectiveTargetPos = sides.targetPos;
+    const sp = getEdgeSidePoint(
+      srcRect,
+      effectiveSourcePos,
+      meta?.sourceOffset ?? 0
+    );
+    const tp = getEdgeSidePoint(
+      tgtRect,
+      effectiveTargetPos,
+      meta?.targetOffset ?? 0
+    );
+    adjSourceX = sp.x;
+    adjSourceY = sp.y;
+    adjTargetX = tp.x;
+    adjTargetY = tp.y;
+  } else {
+    [adjSourceX, adjSourceY] = applySideOffset(
+      sourceX,
+      sourceY,
+      sourcePosition,
+      meta?.sourceOffset ?? 0
+    );
+    [adjTargetX, adjTargetY] = applySideOffset(
+      targetX,
+      targetY,
+      targetPosition,
+      meta?.targetOffset ?? 0
+    );
+  }
 
   const relType = data?.relationType ?? 'neutral';
   const relMeta = RELATION_TYPE_META[relType] ?? RELATION_TYPE_META.neutral;
@@ -249,10 +307,10 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
     [edgePath, labelX, labelY] = getSmoothStepPath({
       sourceX: adjSourceX,
       sourceY: adjSourceY,
-      sourcePosition,
+      sourcePosition: effectiveSourcePos,
       targetX: adjTargetX,
       targetY: adjTargetY,
-      targetPosition,
+      targetPosition: effectiveTargetPos,
       borderRadius: 14,
     });
   } else if (curveStyle === 'straight') {
@@ -266,10 +324,10 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
     [edgePath, labelX, labelY] = getBezierPath({
       sourceX: adjSourceX,
       sourceY: adjSourceY,
-      sourcePosition,
+      sourcePosition: effectiveSourcePos,
       targetX: adjTargetX,
       targetY: adjTargetY,
-      targetPosition,
+      targetPosition: effectiveTargetPos,
       curvature,
     });
   }
@@ -278,7 +336,7 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
   const isBezier = !isZigzag && !isParallelMulti && curveStyle === 'bezier';
   const [c1x, c1y] = isBezier
     ? getBezierControlPoint(
-        sourcePosition,
+        effectiveSourcePos,
         adjSourceX,
         adjSourceY,
         adjTargetX,
@@ -288,7 +346,7 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
     : [adjSourceX, adjSourceY];
   const [c2x, c2y] = isBezier
     ? getBezierControlPoint(
-        targetPosition,
+        effectiveTargetPos,
         adjTargetX,
         adjTargetY,
         adjSourceX,

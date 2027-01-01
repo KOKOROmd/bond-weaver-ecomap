@@ -66,10 +66,20 @@ export function getEcoNodeDimensions(
   }
 
   if (data.minimized) {
-    return {
-      width: Math.max(node.measured?.width ?? 0, 232),
-      height: Math.max(node.measured?.height ?? 0, 74),
-    };
+    if (
+      node.measured?.width &&
+      node.measured.width > 40 &&
+      node.measured?.height &&
+      node.measured.height > 30
+    ) {
+      return {
+        width: Math.ceil(node.measured.width),
+        height: Math.ceil(node.measured.height),
+      };
+    }
+    return data.kind === 'character'
+      ? { width: 116, height: 102 }
+      : { width: 152, height: 62 };
   }
 
   // 実測値がある場合はそれを信頼（最小幅のみガード）

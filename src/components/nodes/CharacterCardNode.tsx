@@ -1,5 +1,10 @@
-import React, { memo, useMemo, useState } from 'react';
-import { Handle, Position, type NodeProps } from '@xyflow/react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
+import {
+  Handle,
+  Position,
+  useUpdateNodeInternals,
+  type NodeProps,
+} from '@xyflow/react';
 import {
   User,
   Building2,
@@ -202,7 +207,12 @@ export const CharacterCardNode = memo(
     const setFocusNode = useEcoMapStore((s) => s.setFocusNode);
     const toggleNodeMinimized = useEcoMapStore((s) => s.toggleNodeMinimized);
 
+    const updateNodeInternals = useUpdateNodeInternals();
     const [isEditingName, setIsEditingName] = useState(false);
+
+    useEffect(() => {
+      updateNodeInternals(id);
+    }, [id, data.minimized, isCompactZoom, updateNodeInternals]);
 
     const effectiveKind = entity?.kind ?? data.kind;
     const effectiveColor = entity?.color ?? data.color ?? 'indigo';
@@ -383,11 +393,365 @@ export const CharacterCardNode = memo(
       );
     }
 
+    // 最小表示モード：一般的なジェノグラム（□男 / ○女 / ◇その他 / 二重枠=本人 / ✕=故人）＆エコマップ（楕円＝社会資源・組織・場所）表示
+    if (isMinimized) {
+      const resolvedMinGender:
+        | 'male'
+        | 'female'
+        | 'other'
+        | 'unknown'
+        | 'default_circle' = entity?.genogramGender
+        ? entity.genogramGender
+        : /男|male/i.test(entity?.genderOrType ?? '')
+        ? 'male'
+        : /女|female/i.test(entity?.genderOrType ?? '')
+        ? 'female'
+        : 'default_circle';
+
+      const ageMatch = (entity?.ageOrSpec ?? '').match(/\d+\s*歳?/);
+      const shortAge = ageMatch ? ageMatch[0].replace(/\s+/g, '') : '';
+
+      const minHandleClass = `${handleCommonClass} !opacity-0 group-hover:!opacity-100`;
+      const symbolFill = isLight ? '#ffffff' : '#0f172a';
+      const symbolStroke = isConnectSource
+        ? '#10b981'
+        : effectiveSelected
+        ? '#6366f1'
+        : isHoveredEdgeEndpoint
+        ? '#38bdf8'
+        : data.isFocus
+        ? '#f59e0b'
+        : theme.hex;
+
+      const labelPillBg = isLight
+        ? 'bg-white/90 text-slate-900 border-slate-200/80'
+        : 'bg-slate-900/90 text-slate-100 border-slate-700/80';
+
+      const miniActionButtons = (
+        <div
+          className={`nodrag absolute -top-2.5 -right-2 z-20 flex items-center gap-0.5 rounded-full border px-1 py-0.5 shadow-md transition-opacity ${
+            isLight
+              ? 'border-slate-200 bg-white/95'
+              : 'border-slate-700 bg-slate-900/95'
+          } ${
+            effectiveSelected || isConnectSource
+              ? 'opacity-100'
+              : 'opacity-0 group-hover:opacity-100'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              startConnectFromNode(id);
+            }}
+            title="他の人物・要素とクリックで関係を結ぶ／切り離す"
+            className={`rounded-full p-1 transition ${
+              isConnectSource
+                ? 'bg-emerald-600 text-white'
+                : isLight
+                ? 'text-slate-500 hover:bg-slate-100 hover:text-indigo-600'
+                : 'text-slate-400 hover:bg-slate-800 hover:text-emerald-300'
+            }`}
+          >
+            <Link2 className="h-2.5 w-2.5" />
+          </button>
+          {linkedBoard && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setActiveBoard(linkedBoard.id, data.linkedNodeId);
+              }}
+              title={`関連マップ: ${linkedBoard.name} へ移動`}
+              className="rounded-full p-1 text-violet-400 hover:bg-violet-500 hover:text-white transition"
+            >
+              <ExternalLink className="h-2.5 w-2.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleNodeMinimized(id);
+            }}
+            title="詳細カード表示に戻す"
+            className={`rounded-full p-1 transition ${
+              isLight
+                ? 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
+                : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <Maximize2 className="h-2.5 w-2.5" />
+          </button>
+        </div>
+      );
+
+      // 人物：ジェノグラム／エコマップ標準記号（□男性 / ○女性・標準 / ◇その他 / 二重枠=中心本人 / ✕=故人）
+      if (effectiveKind === 'character') {
+        return (
+          <div
+            className={`group relative flex w-[116px] flex-col items-center py-1 transition-all duration-150 ${
+              connectMode && connectSourceNodeId ? 'cursor-pointer' : ''
+            } ${dimmed ? 'opacity-25' : 'opacity-100'}`}
+          >
+            <Handle type="source" position={Position.Top} id="top" className={minHandleClass} />
+            <Handle type="source" position={Position.Right} id="right" className={minHandleClass} />
+            <Handle type="source" position={Position.Bottom} id="bottom" className={minHandleClass} />
+            <Handle type="source" position={Position.Left} id="left" className={minHandleClass} />
+
+            {miniActionButtons}
+
+            {/* ジェノグラム／エコマップ人物記号 */}
+            <div
+              className={`relative flex items-center justify-center rounded-full transition-transform ${
+                effectiveSelected || isConnectSource || highlighted
+                  ? 'scale-105 drop-shadow-[0_0_10px_rgba(99,102,241,0.45)]'
+                  : 'drop-shadow-sm'
+              }`}
+            >
+              <svg
+                width="60"
+                height="60"
+                viewBox="0 0 60 60"
+                className="overflow-visible"
+                aria-label={displayName}
+              >
+                {resolvedMinGender === 'male' && (
+                  <>
+                    <rect
+                      x="6"
+                      y="6"
+                      width="48"
+                      height="48"
+                      rx="3"
+                      fill={symbolFill}
+                      stroke={symbolStroke}
+                      strokeWidth="2.8"
+                    />
+                    {data.isFocus && (
+                      <rect
+                        x="12"
+                        y="12"
+                        width="36"
+                        height="36"
+                        rx="2"
+                        fill="none"
+                        stroke={symbolStroke}
+                        strokeWidth="1.9"
+                      />
+                    )}
+                  </>
+                )}
+
+                {(resolvedMinGender === 'female' ||
+                  resolvedMinGender === 'default_circle') && (
+                  <>
+                    <circle
+                      cx="30"
+                      cy="30"
+                      r="24"
+                      fill={symbolFill}
+                      stroke={symbolStroke}
+                      strokeWidth="2.8"
+                    />
+                    {data.isFocus && (
+                      <circle
+                        cx="30"
+                        cy="30"
+                        r="18"
+                        fill="none"
+                        stroke={symbolStroke}
+                        strokeWidth="1.9"
+                      />
+                    )}
+                  </>
+                )}
+
+                {resolvedMinGender === 'other' && (
+                  <>
+                    <polygon
+                      points="30,4 56,30 30,56 4,30"
+                      fill={symbolFill}
+                      stroke={symbolStroke}
+                      strokeWidth="2.8"
+                    />
+                    {data.isFocus && (
+                      <polygon
+                        points="30,11 49,30 30,49 11,30"
+                        fill="none"
+                        stroke={symbolStroke}
+                        strokeWidth="1.9"
+                      />
+                    )}
+                  </>
+                )}
+
+                {resolvedMinGender === 'unknown' && (
+                  <>
+                    <circle
+                      cx="30"
+                      cy="30"
+                      r="24"
+                      fill={symbolFill}
+                      stroke={symbolStroke}
+                      strokeWidth="2.5"
+                      strokeDasharray="5 3.5"
+                    />
+                    <text
+                      x="30"
+                      y="36"
+                      textAnchor="middle"
+                      fontSize="20"
+                      fontWeight="700"
+                      fill={symbolStroke}
+                    >
+                      ?
+                    </text>
+                  </>
+                )}
+
+                {/* 記号中央の年齢表記（標準ジェノグラム形式） */}
+                {resolvedMinGender !== 'unknown' && shortAge && (
+                  <text
+                    x="30"
+                    y="34"
+                    textAnchor="middle"
+                    fontSize="12"
+                    fontWeight="700"
+                    fill={isLight ? '#1e293b' : '#f1f5f9'}
+                  >
+                    {shortAge}
+                  </text>
+                )}
+
+                {/* 故人（✕記号） */}
+                {entity?.isDeceased && (
+                  <g stroke="#f43f5e" strokeWidth="2.8" strokeLinecap="round">
+                    <line x1="10" y1="10" x2="50" y2="50" />
+                    <line x1="50" y1="10" x2="10" y2="50" />
+                  </g>
+                )}
+              </svg>
+            </div>
+
+            {/* 記号下の名前・役割ラベル */}
+            <div className="mt-1 flex w-full flex-col items-center">
+              {isEditingName ? (
+                <input
+                  type="text"
+                  autoFocus
+                  value={displayName}
+                  onChange={(e) => handleNameChange(e.target.value)}
+                  onBlur={() => setIsEditingName(false)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === 'Escape') {
+                      setIsEditingName(false);
+                    }
+                  }}
+                  className={`nodrag w-full rounded px-1.5 py-0.5 text-center text-[11px] font-bold outline-none ring-1 ring-indigo-400 ${
+                    isLight ? 'bg-white text-slate-900' : 'bg-slate-800 text-white'
+                  }`}
+                />
+              ) : (
+                <div
+                  onDoubleClick={() => setIsEditingName(true)}
+                  title="ダブルクリックで名前を直接編集"
+                  className={`max-w-full rounded-md border px-1.5 py-0.5 text-center text-[11.5px] font-bold leading-tight shadow-xs cursor-text line-clamp-2 ${labelPillBg}`}
+                >
+                  {displayName}
+                </div>
+              )}
+              {entity?.role && (
+                <div
+                  className={`mt-0.5 max-w-full truncate px-1 text-center text-[9.5px] font-medium ${
+                    isLight ? 'text-slate-600' : 'text-slate-400'
+                  }`}
+                >
+                  {entity.role}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      }
+
+      // 組織・場所・出来事・メモ：エコマップ標準の楕円（社会資源・環境システム）表示
+      const isConcept = effectiveKind === 'concept';
+      const isNote = effectiveKind === 'note';
+      return (
+        <div
+          style={{
+            borderColor: symbolStroke,
+            backgroundColor: symbolFill,
+          }}
+          className={`group relative flex min-w-[128px] max-w-[176px] flex-col items-center justify-center border-2 px-4 py-2.5 text-center transition-all duration-150 ${
+            isNote ? 'rounded-xl' : 'rounded-full'
+          } ${isConcept ? 'border-dashed' : ''} ${
+            effectiveSelected
+              ? 'ring-2 ring-indigo-500/70 shadow-lg'
+              : isHoveredEdgeEndpoint
+              ? 'ring-2 ring-sky-400 shadow-lg'
+              : highlighted
+              ? 'ring-2 ring-amber-400 shadow-lg'
+              : 'shadow-md'
+          } ${connectMode && connectSourceNodeId ? 'cursor-pointer' : ''} ${
+            dimmed ? 'opacity-25' : 'opacity-100'
+          }`}
+        >
+          <Handle type="source" position={Position.Top} id="top" className={minHandleClass} />
+          <Handle type="source" position={Position.Right} id="right" className={minHandleClass} />
+          <Handle type="source" position={Position.Bottom} id="bottom" className={minHandleClass} />
+          <Handle type="source" position={Position.Left} id="left" className={minHandleClass} />
+
+          {miniActionButtons}
+
+          <div className="flex items-center justify-center gap-1 max-w-full">
+            <Icon className={`h-3 w-3 shrink-0 ${badgeText}`} />
+            {isEditingName ? (
+              <input
+                type="text"
+                autoFocus
+                value={displayName}
+                onChange={(e) => handleNameChange(e.target.value)}
+                onBlur={() => setIsEditingName(false)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === 'Escape') {
+                    setIsEditingName(false);
+                  }
+                }}
+                className={`nodrag w-28 rounded px-1 py-0.5 text-center text-xs font-bold outline-none ring-1 ring-indigo-400 ${
+                  isLight ? 'bg-slate-100 text-slate-900' : 'bg-slate-800 text-white'
+                }`}
+              />
+            ) : (
+              <div
+                onDoubleClick={() => setIsEditingName(true)}
+                title="ダブルクリックで名称を直接編集"
+                className={`line-clamp-2 text-[12px] font-bold leading-snug cursor-text ${
+                  isLight ? 'text-slate-900' : 'text-slate-100'
+                }`}
+              >
+                {displayName}
+              </div>
+            )}
+          </div>
+          {entity?.role && (
+            <div
+              className={`mt-0.5 max-w-full truncate text-[9.5px] ${
+                isLight ? 'text-slate-500' : 'text-slate-400'
+              }`}
+            >
+              {entity.role}
+            </div>
+          )}
+        </div>
+      );
+    }
+
     return (
       <div
-        className={`group relative ${
-          isMinimized ? 'w-[228px]' : 'w-[274px]'
-        } rounded-xl border transition-all duration-150 ${cardBg} ${cardBorder} ${
+        className={`group relative w-[274px] rounded-xl border transition-all duration-150 ${cardBg} ${cardBorder} ${
           isConnectSource
             ? 'ring-3 ring-emerald-400 shadow-[0_0_28px_rgba(16,185,129,0.45)]'
             : connectMode && connectSourceNodeId && isAlreadyConnectedToSource
@@ -554,97 +918,20 @@ export const CharacterCardNode = memo(
                 e.stopPropagation();
                 toggleNodeMinimized(id);
               }}
-              title={isMinimized ? '詳細表示に戻す' : '最小表示に折りたたむ'}
+              title="最小表示（ジェノグラム・エコマップ記号）に折りたたむ"
               className={`nodrag rounded p-1 transition ${
                 isLight
                   ? 'text-slate-500 hover:bg-slate-200 hover:text-slate-900'
                   : 'text-slate-400 hover:bg-slate-700 hover:text-white'
               }`}
             >
-              {isMinimized ? (
-                <Maximize2 className="h-3 w-3" />
-              ) : (
-                <Minimize2 className="h-3 w-3" />
-              )}
+              <Minimize2 className="h-3 w-3" />
             </button>
           </div>
         </div>
 
-        {/* ===== 最小表示モード ===== */}
-        {isMinimized ? (
-          <div className="flex items-center gap-2 px-2.5 py-2">
-            {/* ミニアバター */}
-            <div
-              style={{ borderColor: theme.hex }}
-              className={`flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 text-sm font-bold ${badgeBg} ${badgeText}`}
-            >
-              {entity?.avatarDataUrl ? (
-                <img
-                  src={entity.avatarDataUrl}
-                  alt={displayName}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                entity?.avatarEmoji || initialChar
-              )}
-            </div>
-
-            <div className="min-w-0 flex-1">
-              {isEditingName ? (
-                <input
-                  type="text"
-                  autoFocus
-                  value={displayName}
-                  onChange={(e) => handleNameChange(e.target.value)}
-                  onBlur={() => setIsEditingName(false)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === 'Escape') {
-                      setIsEditingName(false);
-                    }
-                  }}
-                  className={`nodrag w-full rounded px-1.5 py-0.5 text-xs font-bold outline-none ring-1 ring-indigo-400 ${
-                    isLight ? 'bg-slate-100 text-slate-900' : 'bg-slate-800 text-white'
-                  }`}
-                />
-              ) : (
-                <div
-                  onDoubleClick={() => setIsEditingName(true)}
-                  className={`truncate text-xs font-bold cursor-text ${
-                    isLight ? 'text-slate-800' : 'text-slate-100'
-                  }`}
-                >
-                  {displayName}
-                </div>
-              )}
-              {entity?.role && (
-                <div
-                  className={`truncate text-[10px] ${
-                    isLight ? 'text-slate-500' : 'text-slate-400'
-                  }`}
-                >
-                  {entity.role}
-                </div>
-              )}
-            </div>
-
-            {linkedBoard && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setActiveBoard(linkedBoard.id, data.linkedNodeId);
-                }}
-                title={`関連マップ: ${linkedBoard.name} へ移動`}
-                className="nodrag shrink-0 rounded bg-violet-500/20 p-1 text-violet-400 hover:bg-violet-500 hover:text-white transition"
-              >
-                <ExternalLink className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-        ) : (
-          /* ===== 通常表示モード ===== */
-          <>
-            <div className="px-3 py-2.5 space-y-2">
+        {/* ===== 通常表示モード ===== */}
+        <div className="px-3 py-2.5 space-y-2">
               {/* アバター＋名前・ふりがな・役割 */}
               <div className="flex items-start gap-2.5">
                 <div
@@ -890,8 +1177,6 @@ export const CharacterCardNode = memo(
                 対立
               </button>
             </div>
-            )}
-          </>
         )}
       </div>
     );

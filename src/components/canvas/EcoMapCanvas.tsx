@@ -47,6 +47,7 @@ import { MapLegend } from './MapLegend';
 import { useEcoMapStore, type MultiAlignMode } from '../../store/useEcoMapStore';
 import { ACCENT_COLORS, RELATION_TYPE_META, UI_THEMES } from '../../utils/colors';
 import { getEcoNodeDimensions } from '../../utils/autoLayout';
+import { resolveBestEdgeSides } from '../../utils/edgeGeometry';
 import { matchesEdgeSearch } from '../../utils/search';
 import type {
   AccentColor,
@@ -482,51 +483,34 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
   // エッジのハンドル方向・辺に沿った接続点の自動分散・起点名・フォーカス強調を計算
   const styledEdges: AppEcoEdge[] = useMemo(() => {
     const nodeMap = new Map(board.nodes.map((n) => [n.id, n]));
-    const centerMap = new Map<string, { cx: number; cy: number; w: number; h: number }>();
+    const rectMap = new Map<
+      string,
+      { x: number; y: number; w: number; h: number; cx: number; cy: number }
+    >();
     for (const n of board.nodes) {
       const dim = getEcoNodeDimensions(n, entityMap);
-      centerMap.set(n.id, {
-        cx: n.position.x + dim.width / 2,
-        cy: n.position.y + dim.height / 2,
+      rectMap.set(n.id, {
+        x: n.position.x,
+        y: n.position.y,
         w: dim.width,
         h: dim.height,
+        cx: n.position.x + dim.width / 2,
+        cy: n.position.y + dim.height / 2,
       });
     }
 
-    // 1. まず各エッジの接続辺（top/right/bottom/left）を2ノードの現在位置・サイズ比から常に動的に決定
-    //    ノードを上下左右どこへ動かしても矢印がカード裏へ回り込んだり破綻しないようにする
+    // 1. まず各エッジの接続辺（top/right/bottom/left）を共通ロジックで常に動的に決定
     const resolved = board.edges.map((edge) => {
-      const srcC = centerMap.get(edge.source);
-      const tgtC = centerMap.get(edge.target);
+      const srcR = rectMap.get(edge.source);
+      const tgtR = rectMap.get(edge.target);
 
       let sourceHandle: string = 'right';
       let targetHandle: string = 'left';
 
-      if (srcC && tgtC) {
-        const dx = tgtC.cx - srcC.cx;
-        const dy = tgtC.cy - srcC.cy;
-        const halfW = (srcC.w + tgtC.w) / 2;
-        const halfH = (srcC.h + tgtC.h) / 2;
-        const nx = halfW > 0 ? Math.abs(dx) / halfW : Math.abs(dx);
-        const ny = halfH > 0 ? Math.abs(dy) / halfH : Math.abs(dy);
-
-        if (nx >= ny) {
-          if (dx >= 0) {
-            sourceHandle = 'right';
-            targetHandle = 'left';
-          } else {
-            sourceHandle = 'left';
-            targetHandle = 'right';
-          }
-        } else {
-          if (dy >= 0) {
-            sourceHandle = 'bottom';
-            targetHandle = 'top';
-          } else {
-            sourceHandle = 'top';
-            targetHandle = 'bottom';
-          }
-        }
+      if (srcR && tgtR) {
+        const sides = resolveBestEdgeSides(srcR, tgtR);
+        sourceHandle = sides.sourceHandle;
+        targetHandle = sides.targetHandle;
       }
 
       return {
@@ -552,7 +536,7 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
     ) => {
       const key = `${nodeId}::${side}`;
       if (!sideBuckets.has(key)) sideBuckets.set(key, []);
-      const otherC = centerMap.get(otherNodeId);
+      const otherC = rectMap.get(otherNodeId);
       const otherCoord =
         side === 'top' || side === 'bottom'
           ? otherC?.cx ?? 0
@@ -581,11 +565,11 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
     for (const [key, slots] of sideBuckets) {
       if (slots.length <= 1) continue;
       const [nodeId, side] = key.split('::');
-      const dim = centerMap.get(nodeId);
+      const dim = rectMap.get(nodeId);
       const sideSpan =
         side === 'top' || side === 'bottom'
-          ? (dim?.w ?? 276) * 0.66
-          : (dim?.h ?? 160) * 0.64;
+          ? (dim?.w ?? 276) * 0.62
+          : (dim?.h ?? 160) * 0.6;
 
       // 相手ノードの座標順に並べることでエッジ交差も同時に最小化（同座標時はedgeIdで順序安定化）
       slots.sort(
