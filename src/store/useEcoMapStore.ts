@@ -167,6 +167,7 @@ export interface EcoMapStoreState {
   ) => void;
   goBackBoard: () => void;
   clearPendingFocus: () => void;
+  requestFitView: () => void;
   clearPendingFitView: () => void;
   addBoard: (params: {
     name: string;
@@ -672,6 +673,7 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
     },
 
     clearPendingFocus: () => set({ pendingFocusNodeId: null }),
+    requestFitView: () => set({ pendingFitView: true }),
     clearPendingFitView: () => set({ pendingFitView: false }),
 
     addBoard: ({ name, category, eraOrScope = '', color = 'indigo' }) => {

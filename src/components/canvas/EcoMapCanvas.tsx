@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
   Background,
@@ -11,7 +11,7 @@ import {
   type NodeTypes,
   type EdgeTypes,
 } from '@xyflow/react';
-import { Link2, X } from 'lucide-react';
+import { GripHorizontal, Link2, RotateCcw, Scan, X } from 'lucide-react';
 import { CharacterCardNode } from '../nodes/CharacterCardNode';
 import { GroupFrameNode } from '../nodes/GroupFrameNode';
 import { RelationEdge, type EdgeRenderMeta } from '../edges/RelationEdge';
@@ -98,6 +98,114 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
 
   const { setCenter, fitView, screenToFlowPosition } = useReactFlow();
   const prevBoardIdRef = useRef<string>(board.id);
+
+  // ドラッグ可能な全体図（MiniMap）の位置管理
+  const MINIMAP_POS_KEY = 'bondweaver_minimap_pos_v1';
+  const minimapShellRef = useRef<HTMLDivElement | null>(null);
+  const [minimapPos, setMinimapPos] = useState<{ x: number; y: number } | null>(
+    () => {
+      try {
+        const raw = localStorage.getItem(MINIMAP_POS_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { x: number; y: number };
+          if (
+            typeof parsed?.x === 'number' &&
+            typeof parsed?.y === 'number' &&
+            Number.isFinite(parsed.x) &&
+            Number.isFinite(parsed.y)
+          ) {
+            return parsed;
+          }
+        }
+      } catch {
+        // ignore
+      }
+      return null;
+    }
+  );
+  const [isDraggingMinimap, setIsDraggingMinimap] = useState(false);
+
+  const clampMinimapPos = useCallback(
+    (x: number, y: number): { x: number; y: number } => {
+      const container = canvasWrapperRef.current;
+      const shell = minimapShellRef.current;
+      if (!container || !shell) return { x, y };
+      const cRect = container.getBoundingClientRect();
+      const sRect = shell.getBoundingClientRect();
+      const margin = 8;
+      const maxX = Math.max(margin, cRect.width - sRect.width - margin);
+      const maxY = Math.max(margin, cRect.height - sRect.height - margin);
+      return {
+        x: Math.round(Math.min(Math.max(margin, x), maxX)),
+        y: Math.round(Math.min(Math.max(margin, y), maxY)),
+      };
+    },
+    [canvasWrapperRef]
+  );
+
+  const persistMinimapPos = useCallback((pos: { x: number; y: number } | null) => {
+    try {
+      if (pos) localStorage.setItem(MINIMAP_POS_KEY, JSON.stringify(pos));
+      else localStorage.removeItem(MINIMAP_POS_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleMinimapPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      e.preventDefault();
+
+      const container = canvasWrapperRef.current;
+      const shell = minimapShellRef.current;
+      if (!container || !shell) return;
+
+      const cRect = container.getBoundingClientRect();
+      const sRect = shell.getBoundingClientRect();
+      const startLeft = sRect.left - cRect.left;
+      const startTop = sRect.top - cRect.top;
+      const startClientX = e.clientX;
+      const startClientY = e.clientY;
+
+      setIsDraggingMinimap(true);
+      let latestPos = { x: Math.round(startLeft), y: Math.round(startTop) };
+
+      const handleMove = (moveEvent: PointerEvent) => {
+        const nextX = startLeft + (moveEvent.clientX - startClientX);
+        const nextY = startTop + (moveEvent.clientY - startClientY);
+        latestPos = clampMinimapPos(nextX, nextY);
+        setMinimapPos(latestPos);
+      };
+
+      const handleUp = () => {
+        setIsDraggingMinimap(false);
+        persistMinimapPos(latestPos);
+        window.removeEventListener('pointermove', handleMove);
+        window.removeEventListener('pointerup', handleUp);
+      };
+
+      window.addEventListener('pointermove', handleMove);
+      window.addEventListener('pointerup', handleUp);
+    },
+    [canvasWrapperRef, clampMinimapPos, persistMinimapPos]
+  );
+
+  const resetMinimapPos = useCallback(() => {
+    setMinimapPos(null);
+    persistMinimapPos(null);
+  }, [persistMinimapPos]);
+
+  // キャンバスサイズ変更時に全体図が画面外へはみ出さないよう補正
+  useEffect(() => {
+    if (!minimapPos) return;
+    const handleResize = () => {
+      setMinimapPos((prev) => (prev ? clampMinimapPos(prev.x, prev.y) : null));
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [minimapPos, clampMinimapPos]);
 
   const sourceNodeName = useMemo(() => {
     if (!connectSourceNodeId) return null;
@@ -497,21 +605,85 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
           color={palette.gridDotHex}
         />
         <Controls position="bottom-left" />
-        <MiniMap
-          position="bottom-right"
-          pannable
-          zoomable
-          nodeColor={(node) => {
-            const ent = node.data?.entityId
-              ? entityMap.get(String(node.data.entityId))
-              : undefined;
-            const color = (ent?.color ??
-              node.data?.color ??
-              'indigo') as keyof typeof ACCENT_COLORS;
-            return ACCENT_COLORS[color]?.hex ?? '#6366f1';
-          }}
-          maskColor={palette.minimapMask}
-        />
+        <div
+          ref={minimapShellRef}
+          style={
+            minimapPos
+              ? { left: minimapPos.x, top: minimapPos.y }
+              : { right: 16, bottom: 16 }
+          }
+          className={`draggable-minimap-shell absolute z-20 overflow-hidden rounded-xl border shadow-xl select-none ${
+            palette.isLight
+              ? uiTheme === 'paper'
+                ? 'border-[#d6d0c0] bg-[#faf7ef]'
+                : 'border-slate-300 bg-white'
+              : 'border-slate-700/80 bg-slate-900'
+          }`}
+        >
+          <div
+            onPointerDown={handleMinimapPointerDown}
+            onDoubleClick={resetMinimapPos}
+            title="ドラッグして全体図の位置を移動（ダブルクリックで右下に戻す）"
+            className={`flex items-center justify-between gap-2 border-b px-2 py-1 text-[10px] font-semibold ${
+              isDraggingMinimap ? 'cursor-grabbing' : 'cursor-grab'
+            } ${
+              palette.isLight
+                ? uiTheme === 'paper'
+                  ? 'border-[#e4dfd0] bg-[#f3eee2] text-stone-600'
+                  : 'border-slate-200 bg-slate-50 text-slate-600'
+                : 'border-slate-800 bg-slate-950/90 text-slate-300'
+            }`}
+          >
+            <span className="flex items-center gap-1">
+              <GripHorizontal className="h-3 w-3 opacity-70" />
+              <span>全体図</span>
+            </span>
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => fitView({ padding: 0.12, duration: 360 })}
+                title="マップ全体を一画面に収めて表示"
+                className={`rounded p-0.5 transition ${
+                  palette.isLight
+                    ? 'text-slate-500 hover:bg-slate-200 hover:text-slate-800'
+                    : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <Scan className="h-2.5 w-2.5" />
+              </button>
+              {minimapPos && (
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={resetMinimapPos}
+                  title="全体図を右下の初期位置に戻す"
+                  className={`rounded p-0.5 transition ${
+                    palette.isLight
+                      ? 'text-slate-500 hover:bg-slate-200 hover:text-slate-800'
+                      : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                  }`}
+                >
+                  <RotateCcw className="h-2.5 w-2.5" />
+                </button>
+              )}
+            </div>
+          </div>
+          <MiniMap
+            pannable
+            zoomable
+            nodeColor={(node) => {
+              const ent = node.data?.entityId
+                ? entityMap.get(String(node.data.entityId))
+                : undefined;
+              const color = (ent?.color ??
+                node.data?.color ??
+                'indigo') as keyof typeof ACCENT_COLORS;
+              return ACCENT_COLORS[color]?.hex ?? '#6366f1';
+            }}
+            maskColor={palette.minimapMask}
+          />
+        </div>
       </ReactFlow>
     </div>
   );

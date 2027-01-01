@@ -16,6 +16,7 @@ import {
   Eye,
   Minimize2,
   Maximize2,
+  Scan,
   Sun,
   Moon,
   BookOpen,
@@ -110,6 +111,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   const resolveOverlapsActiveBoard = useEcoMapStore(
     (s) => s.resolveOverlapsActiveBoard
   );
+  const requestFitView = useEcoMapStore((s) => s.requestFitView);
   const setAllNodesMinimized = useEcoMapStore((s) => s.setAllNodesMinimized);
 
   const searchQuery = useEcoMapStore((s) => s.searchQuery);
@@ -397,6 +399,16 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         >
           <Eye className="h-3.5 w-3.5" />
           <span className="hidden xl:inline">関係フォーカス</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={requestFitView}
+          title="マップ全体を一画面に収めて表示"
+          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 transition ${btnBase}`}
+        >
+          <Scan className="h-3.5 w-3.5 text-cyan-400" />
+          <span className="hidden lg:inline">全体表示</span>
         </button>
 
         <button
