@@ -12,7 +12,6 @@ import {
   CircleDot,
   Columns3,
   LayoutGrid,
-  Star,
   Link2,
   Eye,
   Minimize2,
@@ -111,10 +110,6 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   const resolveOverlapsActiveBoard = useEcoMapStore(
     (s) => s.resolveOverlapsActiveBoard
   );
-  const setFocusNode = useEcoMapStore((s) => s.setFocusNode);
-  const createFocusEcoMapBoard = useEcoMapStore(
-    (s) => s.createFocusEcoMapBoard
-  );
   const setAllNodesMinimized = useEcoMapStore((s) => s.setAllNodesMinimized);
 
   const searchQuery = useEcoMapStore((s) => s.searchQuery);
@@ -126,31 +121,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   const [groupText, setGroupText] = useState('味方陣営, 中立勢力, 敵対陣営');
   const [groupOrientation, setGroupOrientation] = useState<'horizontal' | 'vertical'>('vertical');
 
-  const [showFocusMenu, setShowFocusMenu] = useState(false);
-  const [focusCreateEntityId, setFocusCreateEntityId] = useState<string>('');
-  const [focusCreateNewName, setFocusCreateNewName] = useState<string>('');
-  const [focusIncludeRelated, setFocusIncludeRelated] = useState<boolean>(true);
-
-  const entityMap = useMemo(
-    () => new Map(project.entities.map((e) => [e.id, e])),
-    [project.entities]
-  );
-
   const cardNodes = useMemo(
     () => board.nodes.filter((n) => n.data.kind !== 'group'),
     [board.nodes]
   );
-  const currentFocusNode = useMemo(
-    () => cardNodes.find((n) => n.data.isFocus) ?? null,
-    [cardNodes]
-  );
-  const currentFocusName = useMemo(() => {
-    if (!currentFocusNode) return null;
-    const ent = currentFocusNode.data.entityId
-      ? entityMap.get(currentFocusNode.data.entityId)
-      : undefined;
-    return ent?.name ?? currentFocusNode.data.title ?? '（無題）';
-  }, [currentFocusNode, entityMap]);
   const allMinimized =
     cardNodes.length > 0 && cardNodes.every((n) => Boolean(n.data.minimized));
 
@@ -165,6 +139,19 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   const btnBase = isLight
     ? 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
     : 'border-slate-700/80 bg-slate-800/80 text-slate-200 hover:bg-slate-700';
+
+  const layoutMode = board.layoutMode ?? 'free';
+  const layoutActiveClass = isLight
+    ? 'border-indigo-400 bg-indigo-50 text-indigo-700 ring-1 ring-indigo-300/60'
+    : 'border-indigo-400/70 bg-indigo-500/20 text-indigo-200 ring-1 ring-indigo-400/30';
+  const layoutModeLabel =
+    layoutMode === 'radial'
+      ? '放射整列ルール'
+      : layoutMode === 'circle'
+      ? '円形配置ルール'
+      : layoutMode === 'affiliation'
+      ? '陣営別ルール'
+      : '現在配置ベース';
 
   return (
     <header
@@ -352,183 +339,15 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
 
       <div className="h-5 w-px bg-slate-500/25" />
 
-      {/* 自動整列（エコマップ専用：中心エコマップ / 中心放射 / 円形 / 陣営別 / 被り解消） */}
+      {/* 自動整列（放射整列 / 円形 / 陣営別 / 被り解消） */}
       <div className="flex items-center gap-1">
-        {/* 中心エコマップメニュー（中心人物の指定・中心配置・新規中心エコマップ作成） */}
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => {
-              setShowFocusMenu((v) => !v);
-              setShowGroupMenu(false);
-            }}
-            title="中心人物を中心に置いたエコマップの作成・中心人物の切替"
-            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-semibold transition ${
-              showFocusMenu
-                ? 'border-amber-400 bg-amber-500/20 text-amber-400'
-                : isLight
-                ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                : 'border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-            }`}
-          >
-            <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
-            <span>中心マップ</span>
-          </button>
-
-          {showFocusMenu && (
-            <div
-              className={`absolute left-0 top-9 z-40 w-80 rounded-xl border p-3.5 shadow-2xl space-y-3 ${
-                isLight
-                  ? 'border-slate-200 bg-white text-slate-800'
-                  : 'border-slate-700 bg-slate-900 text-slate-100'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-xs font-bold">
-                  <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
-                  中心人物エコマップ
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowFocusMenu(false)}
-                  className="text-slate-400 hover:text-white"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              {/* 1. 現在のマップで中心人物を選んで放射配置 */}
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-semibold text-slate-400">
-                  現在のマップの中心人物を変更して中央配置
-                </div>
-                {currentFocusName && (
-                  <div className="text-[10.5px] text-amber-400">
-                    現在の中心: <strong>{currentFocusName}</strong>
-                  </div>
-                )}
-                {cardNodes.length > 0 ? (
-                  <div className="flex gap-1.5">
-                    <select
-                      value={currentFocusNode?.id ?? ''}
-                      onChange={(e) => {
-                        if (e.target.value) {
-                          setFocusNode(e.target.value, true);
-                          setShowFocusMenu(false);
-                        }
-                      }}
-                      className={`min-w-0 flex-1 rounded-lg border px-2 py-1.5 text-xs outline-none ${
-                        isLight
-                          ? 'border-slate-300 bg-slate-50 text-slate-800'
-                          : 'border-slate-700 bg-slate-950 text-slate-100'
-                      }`}
-                    >
-                      <option value="">中心人物を選択...</option>
-                      {cardNodes.map((n) => {
-                        const ent = n.data.entityId
-                          ? entityMap.get(n.data.entityId)
-                          : undefined;
-                        return (
-                          <option key={n.id} value={n.id}>
-                            {ent?.name ?? n.data.title ?? '（無題）'}
-                          </option>
-                        );
-                      })}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        autoLayoutActiveBoard('radial');
-                        setShowFocusMenu(false);
-                      }}
-                      className="shrink-0 rounded-lg bg-amber-500 px-2.5 py-1.5 text-[11px] font-bold text-slate-950 hover:bg-amber-400 transition"
-                    >
-                      整列
-                    </button>
-                  </div>
-                ) : (
-                  <div className="text-[11px] text-slate-400">
-                    このマップにまだ人物がいません
-                  </div>
-                )}
-              </div>
-
-              {/* 2. 中心人物を中心に置いた新しいエコマップを作成 */}
-              <div className="border-t border-slate-700/40 pt-3 space-y-2">
-                <div className="text-[11px] font-semibold text-slate-400">
-                  中心人物を中心に置いた新規エコマップを作成
-                </div>
-                <select
-                  value={focusCreateEntityId}
-                  onChange={(e) => setFocusCreateEntityId(e.target.value)}
-                  className={`w-full rounded-lg border px-2 py-1.5 text-xs outline-none ${
-                    isLight
-                      ? 'border-slate-300 bg-slate-50 text-slate-800'
-                      : 'border-slate-700 bg-slate-950 text-slate-100'
-                  }`}
-                >
-                  <option value="">＋ 新しい中心人物を作成して配置</option>
-                  {project.entities.map((ent) => (
-                    <option key={ent.id} value={ent.id}>
-                      {ent.name}
-                      {ent.affiliation ? `（${ent.affiliation}）` : ''}
-                    </option>
-                  ))}
-                </select>
-
-                {!focusCreateEntityId && (
-                  <input
-                    type="text"
-                    value={focusCreateNewName}
-                    onChange={(e) => setFocusCreateNewName(e.target.value)}
-                    placeholder="中心人物の名前（例: 本人 / 主人公）"
-                    className={`w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none ${
-                      isLight
-                        ? 'border-slate-300 bg-slate-50 text-slate-800'
-                        : 'border-slate-700 bg-slate-950 text-slate-100'
-                    }`}
-                  />
-                )}
-
-                {focusCreateEntityId && (
-                  <label className="flex items-start gap-2 text-[11px] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={focusIncludeRelated}
-                      onChange={(e) => setFocusIncludeRelated(e.target.checked)}
-                      className="mt-0.5"
-                    />
-                    <span className="leading-snug text-slate-400">
-                      既存マップからこの人物と関係のある人物・組織・関係線を引き継いで周囲に放射配置する
-                    </span>
-                  </label>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    createFocusEcoMapBoard({
-                      centerEntityId: focusCreateEntityId || undefined,
-                      newCenterName: focusCreateNewName || undefined,
-                      includeRelated: Boolean(focusCreateEntityId) && focusIncludeRelated,
-                    });
-                    setFocusCreateNewName('');
-                    setShowFocusMenu(false);
-                  }}
-                  className="w-full rounded-lg bg-indigo-600 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 transition shadow"
-                >
-                  中心エコマップを作成
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-
         <button
           type="button"
           onClick={() => autoLayoutActiveBoard('radial')}
           title="中心人物を中央に放射状へ自動整列（エコマップ標準）"
-          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 transition ${btnBase}`}
+          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 transition ${
+            layoutMode === 'radial' ? layoutActiveClass : btnBase
+          }`}
         >
           <Orbit className="h-3.5 w-3.5 text-amber-400" />
           <span className="hidden xl:inline">放射整列</span>
@@ -537,7 +356,9 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           type="button"
           onClick={() => autoLayoutActiveBoard('circle')}
           title="全員を円周上に均等配置（相関図標準）"
-          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 transition ${btnBase}`}
+          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 transition ${
+            layoutMode === 'circle' ? layoutActiveClass : btnBase
+          }`}
         >
           <CircleDot className="h-3.5 w-3.5 text-sky-400" />
           <span className="hidden xl:inline">円形</span>
@@ -546,7 +367,9 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           type="button"
           onClick={() => autoLayoutActiveBoard('affiliation')}
           title="所属・陣営ごとに列へまとめて整列"
-          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 transition ${btnBase}`}
+          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 transition ${
+            layoutMode === 'affiliation' ? layoutActiveClass : btnBase
+          }`}
         >
           <Columns3 className="h-3.5 w-3.5 text-emerald-400" />
           <span className="hidden xl:inline">陣営別</span>
@@ -554,7 +377,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         <button
           type="button"
           onClick={resolveOverlapsActiveBoard}
-          title="関係線・ラベル・陣営枠が最も見やすくなるように被りを解消して最適配置"
+          title={`被りを解消（適用中: ${layoutModeLabel}）`}
           className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 transition ${btnBase}`}
         >
           <LayoutGrid className="h-3.5 w-3.5 text-violet-400" />

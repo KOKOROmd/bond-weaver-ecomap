@@ -31,6 +31,7 @@ import {
   computeAffiliationGridLayout,
   computeCircleEcoLayout,
   computeRadialEcoLayout,
+  DEFAULT_OVERLAP_PADDING,
   fitGroupsToLinkedNodes,
   getEcoNodeDimensions,
   resolveEcoNodeOverlaps,
@@ -829,6 +830,7 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
         eraOrScope: sourceBoard.eraOrScope || '',
         description: `${centerEntity.name}を中心人物に配置したエコマップ`,
         color: centerEntity.color || 'amber',
+        layoutMode: 'radial',
         nodes: layoutedNodes,
         edges,
         updatedAt: now,
@@ -1440,6 +1442,7 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
 
         return {
           ...b,
+          layoutMode: applyRadialLayout ? 'radial' : b.layoutMode,
           nodes: nextNodes,
         };
       });
@@ -1703,7 +1706,11 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
         );
       }
 
-      updateActiveBoard((b) => ({ ...b, nodes: nextNodes }));
+      updateActiveBoard((b) => ({
+        ...b,
+        layoutMode: mode,
+        nodes: nextNodes,
+      }));
       set({ pendingFitView: true });
     },
 
@@ -1716,7 +1723,11 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
         board.nodes,
         board.edges,
         entityMap,
-        60
+        DEFAULT_OVERLAP_PADDING,
+        {
+          layoutMode: board.layoutMode ?? 'free',
+          focusNodeId: get().selectedNodeId,
+        }
       );
       updateActiveBoard((b) => ({ ...b, nodes: nextNodes }));
       set({ pendingFitView: true });

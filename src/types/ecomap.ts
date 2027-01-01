@@ -113,6 +113,8 @@ export interface EcoEdgeData extends Record<string, unknown> {
 
 export type AppEcoEdge = Edge<EcoEdgeData>;
 
+export type EcoLayoutMode = 'free' | 'radial' | 'circle' | 'affiliation';
+
 /**
  * 1つのエコマップ（相関図ボード）
  */
@@ -123,6 +125,7 @@ export interface EcoMapBoard {
   eraOrScope: string;        // 例: "第1話〜第3話", "聖女ルート", "2027年春時点"
   description: string;
   color: AccentColor;
+  layoutMode?: EcoLayoutMode; // 最後に適用した自動配置ルール（被り解消時に継承）
   nodes: AppEcoNode[];
   edges: AppEcoEdge[];
   updatedAt: string;
