@@ -471,7 +471,7 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
   const styledNodes: AppEcoNode[] = useMemo(() => {
     return board.nodes.map((node) => {
       if (node.data.kind === 'group') {
-        return { ...node, zIndex: -10 };
+        return { ...node, zIndex: -10, dragHandle: '.group-frame-header' };
       }
       const isSelected = node.selected || node.id === selectedNodeId;
       const isHovered = node.id === hoveredNodeId;

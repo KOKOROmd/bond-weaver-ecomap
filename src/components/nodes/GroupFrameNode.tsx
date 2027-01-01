@@ -45,7 +45,7 @@ export const GroupFrameNode = memo(
           backgroundColor: laneBg,
           borderColor: selected ? '#6366f1' : laneBorder,
         }}
-        className="h-full w-full min-w-[280px] min-h-[180px] rounded-2xl border-2 border-dashed transition-colors flex flex-col justify-between pointer-events-auto"
+        className="h-full w-full min-w-[280px] min-h-[180px] rounded-2xl border-2 border-dashed transition-colors flex flex-col justify-between pointer-events-none"
       >
         <NodeResizer
           isVisible={selected}
@@ -62,9 +62,9 @@ export const GroupFrameNode = memo(
           }}
         />
 
-        {/* 枠上部ヘッダー：幅が狭くても高さが予測可能で、内部ノードと被らないコンパクト設計 */}
+        {/* 枠上部ヘッダー：ここをクリック・ドラッグしたときのみ枠を選択・移動できる */}
         <div
-          className={`flex flex-col gap-1 rounded-t-xl px-3.5 py-2 border-b ${
+          className={`group-frame-header pointer-events-auto cursor-grab active:cursor-grabbing flex flex-col gap-1 rounded-t-xl px-3.5 py-2 border-b ${
             isLight ? 'border-slate-200/80' : 'border-white/10'
           } ${headerBg}`}
         >
@@ -151,7 +151,7 @@ export const GroupFrameNode = memo(
               isLight ? 'text-slate-500' : 'text-slate-400'
             }`}
           >
-            枠をドラッグするとリンク済みノードも一緒に移動します
+            上部ヘッダーをドラッグするとリンク済みノードも一緒に移動します
           </div>
         )}
       </div>

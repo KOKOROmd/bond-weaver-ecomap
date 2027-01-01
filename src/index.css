@@ -106,6 +106,15 @@
   ry: 6px;
 }
 
+/* 陣営・グループ枠は上部ヘッダーと選択中のリサイズハンドルのみクリック・操作可能にする */
+.react-flow__node-groupFrame {
+  pointer-events: none !important;
+}
+.react-flow__node-groupFrame .group-frame-header,
+.react-flow__node-groupFrame .react-flow__resize-control {
+  pointer-events: auto !important;
+}
+
 /* Custom thin scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
