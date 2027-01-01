@@ -1,0 +1,629 @@
+import React, { memo, useMemo, useState } from 'react';
+import { Handle, Position, type NodeProps } from '@xyflow/react';
+import {
+  User,
+  Building2,
+  MapPin,
+  Sparkles,
+  StickyNote,
+  Layers,
+  Star,
+  ExternalLink,
+  Link2,
+  Unlink,
+  Minimize2,
+  Maximize2,
+  UserPlus,
+  Zap,
+  Shield,
+  Briefcase,
+} from 'lucide-react';
+import type { AppEcoNode, EcoNodeKind } from '../../types/ecomap';
+import { ACCENT_COLORS, ECO_NODE_KIND_META, UI_THEMES } from '../../utils/colors';
+import { useEcoMapStore } from '../../store/useEcoMapStore';
+
+const KIND_ICONS: Record<EcoNodeKind, React.ComponentType<{ className?: string }>> = {
+  character: User,
+  organization: Building2,
+  place: MapPin,
+  concept: Sparkles,
+  note: StickyNote,
+  group: Layers,
+};
+
+export const CharacterCardNode = memo(
+  ({ id, data, selected }: NodeProps<AppEcoNode>) => {
+    const uiTheme = useEcoMapStore((s) => s.uiTheme);
+    const isLight = UI_THEMES[uiTheme].isLight;
+
+    const project = useEcoMapStore(
+      (s) => s.projects.find((p) => p.id === s.activeProjectId) ?? s.projects[0]
+    );
+    const board = useMemo(
+      () =>
+        project.boards.find((b) => b.id === project.activeBoardId) ??
+        project.boards[0],
+      [project]
+    );
+
+    const entity = useMemo(
+      () =>
+        data.entityId
+          ? project.entities.find((e) => e.id === data.entityId)
+          : undefined,
+      [project.entities, data.entityId]
+    );
+
+    const searchQuery = useEcoMapStore((s) => s.searchQuery);
+    const filterAffiliation = useEcoMapStore((s) => s.filterAffiliation);
+    const filterKind = useEcoMapStore((s) => s.filterKind);
+
+    const connectMode = useEcoMapStore((s) => s.connectMode);
+    const connectSourceNodeId = useEcoMapStore((s) => s.connectSourceNodeId);
+    const startConnectFromNode = useEcoMapStore((s) => s.startConnectFromNode);
+
+    const selectedNodeId = useEcoMapStore((s) => s.selectedNodeId);
+    const hoveredNodeId = useEcoMapStore((s) => s.hoveredNodeId);
+    const focusHighlightEnabled = useEcoMapStore((s) => s.focusHighlightEnabled);
+
+    const addConnectedCharacter = useEcoMapStore((s) => s.addConnectedCharacter);
+    const setActiveBoard = useEcoMapStore((s) => s.setActiveBoard);
+    const updateEntity = useEcoMapStore((s) => s.updateEntity);
+    const updateNodeData = useEcoMapStore((s) => s.updateNodeData);
+    const setFocusNode = useEcoMapStore((s) => s.setFocusNode);
+    const toggleNodeMinimized = useEcoMapStore((s) => s.toggleNodeMinimized);
+
+    const [isEditingName, setIsEditingName] = useState(false);
+
+    const effectiveKind = entity?.kind ?? data.kind;
+    const effectiveColor = entity?.color ?? data.color ?? 'indigo';
+    const displayName = entity?.name ?? data.title ?? '（無題）';
+    const theme = ACCENT_COLORS[effectiveColor] ?? ACCENT_COLORS.indigo;
+    const kindMeta = ECO_NODE_KIND_META[effectiveKind] ?? ECO_NODE_KIND_META.character;
+    const Icon = KIND_ICONS[effectiveKind] ?? User;
+
+    const linkedBoard = data.linkedBoardId
+      ? project.boards.find((b) => b.id === data.linkedBoardId)
+      : undefined;
+
+    // 接続モード中の状態
+    const isConnectSource = connectMode && connectSourceNodeId === id;
+    const isAlreadyConnectedToSource = useMemo(() => {
+      if (!connectMode || !connectSourceNodeId || connectSourceNodeId === id) {
+        return false;
+      }
+      return board.edges.some(
+        (e) =>
+          (e.source === connectSourceNodeId && e.target === id) ||
+          (e.source === id && e.target === connectSourceNodeId)
+      );
+    }, [connectMode, connectSourceNodeId, id, board.edges]);
+
+    // 検索・フィルタ一致判定
+    const hasActiveFilter =
+      searchQuery.trim() !== '' ||
+      filterAffiliation.trim() !== '' ||
+      filterKind !== '';
+
+    let matchesFilter = true;
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      const customText = Object.values(entity?.customValues ?? {})
+        .map(String)
+        .join(' ')
+        .toLowerCase();
+      const haystack = [
+        displayName,
+        entity?.ruby ?? '',
+        entity?.role ?? '',
+        entity?.affiliation ?? '',
+        entity?.tagline ?? '',
+        entity?.bio ?? '',
+        (entity?.tags ?? []).join(' '),
+        data.statusNote ?? '',
+        customText,
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!haystack.includes(q)) matchesFilter = false;
+    }
+    if (filterAffiliation && (entity?.affiliation ?? '') !== filterAffiliation) {
+      matchesFilter = false;
+    }
+    if (filterKind && effectiveKind !== filterKind) {
+      matchesFilter = false;
+    }
+
+    const visibleCustomFields = project.customFields.filter((cf) => {
+      if (!cf.showOnCard) return false;
+      const val = entity?.customValues?.[cf.id];
+      return val !== undefined && val !== '' && val !== false;
+    });
+
+    // 案3：選択・ホバー時の関係フォーカス判定
+    const focusDimmed = useMemo(() => {
+      if (!focusHighlightEnabled || connectMode) return false;
+      const focusId = hoveredNodeId ?? selectedNodeId;
+      if (!focusId || focusId === id) return false;
+      const focusNode = board.nodes.find((n) => n.id === focusId);
+      if (!focusNode || focusNode.data.kind === 'group') return false;
+      const isDirectlyConnected = board.edges.some(
+        (e) =>
+          (e.source === focusId && e.target === id) ||
+          (e.target === focusId && e.source === id)
+      );
+      return !isDirectlyConnected;
+    }, [focusHighlightEnabled, connectMode, hoveredNodeId, selectedNodeId, id, board.nodes, board.edges]);
+
+    const dimmed = (hasActiveFilter && !matchesFilter) || focusDimmed;
+    const highlighted = hasActiveFilter && matchesFilter;
+    const isMinimized = Boolean(data.minimized);
+
+    const cardBg = isLight ? theme.lightBg : theme.bg;
+    const cardBorder = isLight ? theme.lightBorder : theme.border;
+    const headerBg = isLight ? theme.lightHeaderBg : theme.headerBg;
+    const badgeBg = isLight ? theme.lightBadgeBg : theme.badgeBg;
+    const badgeText = isLight ? theme.lightBadgeText : theme.badgeText;
+
+    const handleCommonClass = isLight
+      ? '!h-3.5 !w-3.5 !border-2 !border-white !bg-indigo-500 shadow transition-transform hover:scale-135'
+      : '!h-3.5 !w-3.5 !border-2 !border-slate-900 !bg-indigo-400 shadow transition-transform hover:scale-135';
+
+    const handleNameChange = (val: string) => {
+      if (entity) {
+        updateEntity(entity.id, { name: val });
+      } else {
+        updateNodeData(id, { title: val });
+      }
+    };
+
+    const initialChar = (displayName.trim()[0] || '?').toUpperCase();
+
+    return (
+      <div
+        className={`group relative ${
+          isMinimized ? 'w-[228px]' : 'w-[274px]'
+        } rounded-xl border transition-all duration-150 ${cardBg} ${cardBorder} ${
+          isConnectSource
+            ? 'ring-3 ring-emerald-400 shadow-[0_0_28px_rgba(16,185,129,0.45)]'
+            : connectMode && connectSourceNodeId && isAlreadyConnectedToSource
+            ? 'ring-2 ring-rose-400/80 hover:ring-rose-500 cursor-pointer'
+            : connectMode && connectSourceNodeId
+            ? 'hover:ring-3 hover:ring-emerald-400 cursor-pointer'
+            : selected
+            ? 'ring-2 ring-indigo-500 shadow-[0_8px_28px_rgba(99,102,241,0.3)]'
+            : data.isFocus
+            ? 'ring-2 ring-amber-400/90 shadow-[0_6px_26px_rgba(245,158,11,0.28)]'
+            : highlighted
+            ? 'ring-2 ring-amber-400 shadow-[0_0_22px_rgba(245,158,11,0.32)]'
+            : isLight
+            ? 'shadow-md shadow-slate-900/8 hover:border-slate-400'
+            : 'shadow-lg shadow-black/40 hover:border-slate-400/70'
+        } ${dimmed ? 'opacity-25' : 'opacity-100'}`}
+      >
+        {/* 4方向の接続ハンドル（ConnectionMode.Loose でどの方向からも相互接続可能） */}
+        <Handle type="source" position={Position.Top} id="top" className={handleCommonClass} />
+        <Handle type="source" position={Position.Right} id="right" className={handleCommonClass} />
+        <Handle type="source" position={Position.Bottom} id="bottom" className={handleCommonClass} />
+        <Handle type="source" position={Position.Left} id="left" className={handleCommonClass} />
+
+        {/* 接続モード時のオーバーレイバッジ */}
+        {connectMode && connectSourceNodeId && (
+          <div className="pointer-events-none absolute -top-3 right-2 z-20">
+            {isConnectSource ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white shadow">
+                <Link2 className="h-2.5 w-2.5" />
+                接続元（相手をクリック）
+              </span>
+            ) : isAlreadyConnectedToSource ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white shadow">
+                <Unlink className="h-2.5 w-2.5" />
+                クリックで切り離す
+              </span>
+            ) : (
+              <span className="hidden group-hover:inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white shadow">
+                <Link2 className="h-2.5 w-2.5" />
+                クリックで関係を結ぶ
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* カードヘッダー */}
+        <div
+          className={`flex items-center justify-between gap-1 rounded-t-xl border-b ${
+            isLight ? 'border-slate-200/90' : 'border-white/10'
+          } px-2.5 py-1.5 ${headerBg}`}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Icon className={`h-3.5 w-3.5 shrink-0 ${badgeText}`} />
+            <span className={`truncate text-[11px] font-semibold tracking-wide ${badgeText}`}>
+              {kindMeta.shortLabel}
+            </span>
+            {data.isFocus && (
+              <span
+                title="このエコマップの中心人物"
+                className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 px-1.5 py-0.2 text-[9.5px] font-bold text-amber-400"
+              >
+                <Star className="h-2.5 w-2.5 fill-amber-400" />
+                中心
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {entity?.affiliation && !isMinimized && (
+              <span
+                className={`inline-flex max-w-[105px] items-center gap-1 truncate rounded-full px-2 py-0.5 text-[10px] font-medium border ${
+                  isLight ? 'border-black/10' : 'border-white/10'
+                } ${badgeBg} ${badgeText}`}
+                title={`${project.affiliationLabel}: ${entity.affiliation}`}
+              >
+                <Shield className="h-2.5 w-2.5 shrink-0" />
+                <span className="truncate">{entity.affiliation}</span>
+              </span>
+            )}
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setFocusNode(id, true);
+              }}
+              title={
+                data.isFocus
+                  ? '中心人物として中央に放射整列'
+                  : 'この人物を中心人物に設定して中央へ放射整列'
+              }
+              className={`nodrag rounded p-1 transition ${
+                data.isFocus
+                  ? 'text-amber-400 hover:bg-amber-500/20'
+                  : isLight
+                  ? 'text-slate-400 hover:bg-slate-200 hover:text-amber-600'
+                  : 'text-slate-500 hover:bg-slate-700 hover:text-amber-300'
+              }`}
+            >
+              <Star
+                className={`h-3 w-3 ${data.isFocus ? 'fill-amber-400' : ''}`}
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                startConnectFromNode(id);
+              }}
+              title="他の人物・要素とクリックで関係を結ぶ／切り離す"
+              className={`nodrag rounded p-1 transition ${
+                isConnectSource
+                  ? 'bg-emerald-600 text-white'
+                  : isLight
+                  ? 'text-slate-500 hover:bg-slate-200 hover:text-indigo-600'
+                  : 'text-slate-400 hover:bg-slate-700 hover:text-emerald-300'
+              }`}
+            >
+              <Link2 className="h-3 w-3" />
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleNodeMinimized(id);
+              }}
+              title={isMinimized ? '詳細表示に戻す' : '最小表示に折りたたむ'}
+              className={`nodrag rounded p-1 transition ${
+                isLight
+                  ? 'text-slate-500 hover:bg-slate-200 hover:text-slate-900'
+                  : 'text-slate-400 hover:bg-slate-700 hover:text-white'
+              }`}
+            >
+              {isMinimized ? (
+                <Maximize2 className="h-3 w-3" />
+              ) : (
+                <Minimize2 className="h-3 w-3" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* ===== 最小表示モード ===== */}
+        {isMinimized ? (
+          <div className="flex items-center gap-2 px-2.5 py-2">
+            {/* ミニアバター */}
+            <div
+              style={{ borderColor: theme.hex }}
+              className={`flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 text-sm font-bold ${badgeBg} ${badgeText}`}
+            >
+              {entity?.avatarDataUrl ? (
+                <img
+                  src={entity.avatarDataUrl}
+                  alt={displayName}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                entity?.avatarEmoji || initialChar
+              )}
+            </div>
+
+            <div className="min-w-0 flex-1">
+              {isEditingName ? (
+                <input
+                  type="text"
+                  autoFocus
+                  value={displayName}
+                  onChange={(e) => handleNameChange(e.target.value)}
+                  onBlur={() => setIsEditingName(false)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === 'Escape') {
+                      setIsEditingName(false);
+                    }
+                  }}
+                  className={`nodrag w-full rounded px-1.5 py-0.5 text-xs font-bold outline-none ring-1 ring-indigo-400 ${
+                    isLight ? 'bg-slate-100 text-slate-900' : 'bg-slate-800 text-white'
+                  }`}
+                />
+              ) : (
+                <div
+                  onDoubleClick={() => setIsEditingName(true)}
+                  className={`truncate text-xs font-bold cursor-text ${
+                    isLight ? 'text-slate-800' : 'text-slate-100'
+                  }`}
+                >
+                  {displayName}
+                </div>
+              )}
+              {entity?.role && (
+                <div
+                  className={`truncate text-[10px] ${
+                    isLight ? 'text-slate-500' : 'text-slate-400'
+                  }`}
+                >
+                  {entity.role}
+                </div>
+              )}
+            </div>
+
+            {linkedBoard && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveBoard(linkedBoard.id, data.linkedNodeId);
+                }}
+                title={`関連マップ: ${linkedBoard.name} へ移動`}
+                className="nodrag shrink-0 rounded bg-violet-500/20 p-1 text-violet-400 hover:bg-violet-500 hover:text-white transition"
+              >
+                <ExternalLink className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        ) : (
+          /* ===== 通常表示モード ===== */
+          <>
+            <div className="px-3 py-2.5 space-y-2">
+              {/* アバター＋名前・ふりがな・役割 */}
+              <div className="flex items-start gap-2.5">
+                <div
+                  style={{ borderColor: theme.hex }}
+                  className={`flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 text-lg font-bold shadow-sm ${badgeBg} ${badgeText}`}
+                >
+                  {entity?.avatarDataUrl ? (
+                    <img
+                      src={entity.avatarDataUrl}
+                      alt={displayName}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    entity?.avatarEmoji || initialChar
+                  )}
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  {entity?.ruby && (
+                    <div
+                      className={`truncate text-[10px] leading-tight ${
+                        isLight ? 'text-slate-500' : 'text-slate-400'
+                      }`}
+                    >
+                      {entity.ruby}
+                    </div>
+                  )}
+                  {isEditingName ? (
+                    <input
+                      type="text"
+                      autoFocus
+                      value={displayName}
+                      onChange={(e) => handleNameChange(e.target.value)}
+                      onBlur={() => setIsEditingName(false)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === 'Escape') {
+                          setIsEditingName(false);
+                        }
+                      }}
+                      className={`nodrag w-full rounded px-1.5 py-0.5 text-sm font-bold outline-none ring-1 ring-indigo-400 ${
+                        isLight
+                          ? 'bg-slate-100 text-slate-900'
+                          : 'bg-slate-800 text-white'
+                      }`}
+                    />
+                  ) : (
+                    <div
+                      onDoubleClick={() => setIsEditingName(true)}
+                      title="ダブルクリックで名前を直接編集"
+                      className={`truncate text-[13.5px] font-bold leading-snug cursor-text ${
+                        isLight ? 'text-slate-900' : 'text-slate-100'
+                      }`}
+                    >
+                      {displayName}
+                    </div>
+                  )}
+
+                  {entity?.role && (
+                    <div
+                      className={`mt-0.5 flex items-center gap-1 truncate text-[11px] ${
+                        isLight ? 'text-slate-600' : 'text-slate-300'
+                      }`}
+                    >
+                      <Briefcase className="h-2.5 w-2.5 shrink-0 opacity-70" />
+                      <span className="truncate">{entity.role}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* 年齢・種族・性別などのクイックメタ */}
+              {(entity?.ageOrSpec || entity?.genderOrType) && (
+                <div className="flex flex-wrap gap-1 text-[10.5px]">
+                  {entity.ageOrSpec && (
+                    <span
+                      className={`rounded px-1.5 py-0.5 border ${
+                        isLight
+                          ? 'bg-slate-50 border-slate-200 text-slate-700'
+                          : 'bg-slate-800/80 border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {entity.ageOrSpec}
+                    </span>
+                  )}
+                  {entity.genderOrType && (
+                    <span
+                      className={`rounded px-1.5 py-0.5 border ${
+                        isLight
+                          ? 'bg-slate-50 border-slate-200 text-slate-700'
+                          : 'bg-slate-800/80 border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {entity.genderOrType}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* キャッチコピー / 一言 */}
+              {entity?.tagline && (
+                <p
+                  className={`line-clamp-2 text-[11.5px] leading-relaxed ${
+                    isLight ? 'text-slate-600' : 'text-slate-300/90'
+                  }`}
+                >
+                  {entity.tagline}
+                </p>
+              )}
+
+              {/* ボード固有の現在状態メモ */}
+              {data.statusNote && (
+                <div
+                  className={`rounded-md border px-2 py-1 text-[10.5px] leading-snug ${
+                    isLight
+                      ? 'border-amber-200 bg-amber-50 text-amber-900'
+                      : 'border-amber-500/30 bg-amber-950/40 text-amber-200'
+                  }`}
+                >
+                  <span className="font-semibold">状態: </span>
+                  {data.statusNote}
+                </div>
+              )}
+
+              {/* カスタム項目バッジ */}
+              {visibleCustomFields.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {visibleCustomFields.map((cf) => {
+                    const val = entity?.customValues?.[cf.id];
+                    const display =
+                      typeof val === 'boolean'
+                        ? val
+                          ? cf.name
+                          : ''
+                        : `${cf.name}: ${val}`;
+                    if (!display) return null;
+                    return (
+                      <span
+                        key={cf.id}
+                        className={`inline-block max-w-full truncate rounded border px-1.5 py-0.5 text-[10px] ${
+                          isLight
+                            ? 'bg-slate-100 border-slate-200 text-slate-700'
+                            : 'bg-slate-800/90 border-slate-700/80 text-slate-300'
+                        }`}
+                        title={display}
+                      >
+                        {display}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* 別マップへのジャンプボタン */}
+              {linkedBoard && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveBoard(linkedBoard.id, data.linkedNodeId);
+                  }}
+                  className={`nodrag flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-[11px] font-medium transition ${
+                    isLight
+                      ? 'border-violet-300 bg-violet-50 text-violet-800 hover:bg-violet-100'
+                      : 'border-violet-400/40 bg-violet-500/15 text-violet-200 hover:bg-violet-500/30'
+                  }`}
+                >
+                  <span className="truncate">↪ {linkedBoard.name}</span>
+                  <ExternalLink className="h-3 w-3 shrink-0" />
+                </button>
+              )}
+            </div>
+
+            {/* ホバー・選択時クイックバー：関連人物をワンクリック追加 */}
+            <div
+              className={`nodrag flex items-center justify-end gap-1 border-t px-2 py-1 rounded-b-xl transition-opacity ${
+                isLight
+                  ? 'border-slate-200/80 bg-slate-50/80'
+                  : 'border-slate-800/80 bg-slate-950/50'
+              } ${selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
+            >
+              <span className="mr-auto text-[10px] text-slate-500 pl-1">
+                関連を追加:
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  addConnectedCharacter(id, 'trust', '仲間・協力');
+                }}
+                title="友好関係の新規キャラクターを追加"
+                className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] transition ${
+                  isLight
+                    ? 'bg-sky-100 text-sky-800 hover:bg-sky-600 hover:text-white'
+                    : 'bg-slate-800 text-sky-200 hover:bg-sky-600 hover:text-white'
+                }`}
+              >
+                <UserPlus className="h-3 w-3" />
+                友好
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  addConnectedCharacter(id, 'tension', '対立・警戒');
+                }}
+                title="対立関係（ギザギザ線）の新規キャラクターを追加"
+                className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] transition ${
+                  isLight
+                    ? 'bg-rose-100 text-rose-800 hover:bg-rose-600 hover:text-white'
+                    : 'bg-slate-800 text-rose-200 hover:bg-rose-600 hover:text-white'
+                }`}
+              >
+                <Zap className="h-3 w-3" />
+                対立
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  }
+);
+
+CharacterCardNode.displayName = 'CharacterCardNode';
