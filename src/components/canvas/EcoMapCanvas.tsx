@@ -11,7 +11,16 @@ import {
   type NodeTypes,
   type EdgeTypes,
 } from '@xyflow/react';
-import { GripHorizontal, Link2, Maximize, RotateCcw, X } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronUp,
+  GripHorizontal,
+  Link2,
+  Maximize,
+  RotateCcw,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
 import { CharacterCardNode } from '../nodes/CharacterCardNode';
 import { GroupFrameNode } from '../nodes/GroupFrameNode';
 import { RelationEdge, type EdgeRenderMeta } from '../edges/RelationEdge';
@@ -99,9 +108,47 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
   const { setCenter, fitView, screenToFlowPosition } = useReactFlow();
   const prevBoardIdRef = useRef<string>(board.id);
 
-  // ドラッグ可能な全体図（MiniMap）の位置管理
+  // ドラッグ可能な全体図（MiniMap）の位置＆折りたたみ管理
   const MINIMAP_POS_KEY = 'bondweaver_minimap_pos_v1';
+  const MINIMAP_COLLAPSED_KEY = 'bondweaver_minimap_collapsed_v1';
+  const CONTROLS_COLLAPSED_KEY = 'bondweaver_controls_collapsed_v1';
   const minimapShellRef = useRef<HTMLDivElement | null>(null);
+  const [minimapCollapsed, setMinimapCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(MINIMAP_COLLAPSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [controlsCollapsed, setControlsCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(CONTROLS_COLLAPSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleMinimapCollapsed = useCallback(() => {
+    setMinimapCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(MINIMAP_COLLAPSED_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+  const toggleControlsCollapsed = useCallback(() => {
+    setControlsCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(CONTROLS_COLLAPSED_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
   const [minimapPos, setMinimapPos] = useState<{ x: number; y: number } | null>(
     () => {
       try {
@@ -197,11 +244,11 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
     persistMinimapPos(null);
   }, [persistMinimapPos]);
 
-  // キャンバスサイズ変更時（ウィンドウリサイズ・左右パネル開閉時）に全体図が画面外へはみ出さないよう補正
+  // キャンバスサイズ変更時（ウィンドウリサイズ・左右パネル開閉時）および開閉切替時に全体図が画面外へはみ出さないよう補正
   useEffect(() => {
     const container = canvasWrapperRef.current;
     if (!container) return;
-    const observer = new ResizeObserver(() => {
+    const clampCurrent = () => {
       setMinimapPos((prev) => {
         if (!prev) return prev;
         const clamped = clampMinimapPos(prev.x, prev.y);
@@ -209,10 +256,12 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
         persistMinimapPos(clamped);
         return clamped;
       });
-    });
+    };
+    clampCurrent();
+    const observer = new ResizeObserver(clampCurrent);
     observer.observe(container);
     return () => observer.disconnect();
-  }, [canvasWrapperRef, clampMinimapPos, persistMinimapPos]);
+  }, [canvasWrapperRef, clampMinimapPos, persistMinimapPos, minimapCollapsed]);
 
   const sourceNodeName = useMemo(() => {
     if (!connectSourceNodeId) return null;
@@ -611,7 +660,44 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
           size={1.4}
           color={palette.gridDotHex}
         />
-        <Controls position="bottom-left" />
+        {/* 左下：折りたたみ可能なズーム・ロックコントロール */}
+        <div
+          style={{ left: 15, bottom: 15 }}
+          className="collapsible-controls-shell absolute z-20 flex flex-col items-start gap-1.5 select-none"
+        >
+          {!controlsCollapsed && <Controls />}
+          <button
+            type="button"
+            onClick={toggleControlsCollapsed}
+            title={
+              controlsCollapsed
+                ? 'ズーム・ロック操作バーを表示'
+                : 'ズーム・ロック操作バーを折りたたむ'
+            }
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10.5px] font-semibold shadow-md transition ${
+              palette.isLight
+                ? uiTheme === 'paper'
+                  ? 'border-[#d6d0c0] bg-[#faf7ef]/95 text-stone-700 hover:bg-[#f2ede0]'
+                  : 'border-slate-300 bg-white/95 text-slate-700 hover:bg-slate-100'
+                : 'border-slate-700/80 bg-slate-900/95 text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            {controlsCollapsed ? (
+              <>
+                <SlidersHorizontal className="h-3 w-3" />
+                <span>操作</span>
+                <ChevronUp className="h-3 w-3 opacity-70" />
+              </>
+            ) : (
+              <>
+                <ChevronDown className="h-3 w-3 opacity-70" />
+                <span>隠す</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* ドラッグ＆折りたたみ可能な全体図（MiniMap） */}
         <div
           ref={minimapShellRef}
           style={
@@ -631,9 +717,9 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
             onPointerDown={handleMinimapPointerDown}
             onDoubleClick={resetMinimapPos}
             title="ドラッグして全体図の位置を移動（ダブルクリックで右下に戻す）"
-            className={`flex items-center justify-between gap-2 border-b px-2 py-1 text-[10px] font-semibold ${
-              isDraggingMinimap ? 'cursor-grabbing' : 'cursor-grab'
-            } ${
+            className={`flex items-center justify-between gap-2 px-2 py-1 text-[10px] font-semibold ${
+              minimapCollapsed ? '' : 'border-b'
+            } ${isDraggingMinimap ? 'cursor-grabbing' : 'cursor-grab'} ${
               palette.isLight
                 ? uiTheme === 'paper'
                   ? 'border-[#e4dfd0] bg-[#f3eee2] text-stone-600'
@@ -674,22 +760,41 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
                   <RotateCcw className="h-2.5 w-2.5" />
                 </button>
               )}
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={toggleMinimapCollapsed}
+                title={minimapCollapsed ? '全体図を展開する' : '全体図を折りたたむ'}
+                className={`rounded p-0.5 transition ${
+                  palette.isLight
+                    ? 'text-slate-500 hover:bg-slate-200 hover:text-slate-800'
+                    : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                {minimapCollapsed ? (
+                  <ChevronUp className="h-3 w-3" />
+                ) : (
+                  <ChevronDown className="h-3 w-3" />
+                )}
+              </button>
             </div>
           </div>
-          <MiniMap
-            pannable
-            zoomable
-            nodeColor={(node) => {
-              const ent = node.data?.entityId
-                ? entityMap.get(String(node.data.entityId))
-                : undefined;
-              const color = (ent?.color ??
-                node.data?.color ??
-                'indigo') as keyof typeof ACCENT_COLORS;
-              return ACCENT_COLORS[color]?.hex ?? '#6366f1';
-            }}
-            maskColor={palette.minimapMask}
-          />
+          {!minimapCollapsed && (
+            <MiniMap
+              pannable
+              zoomable
+              nodeColor={(node) => {
+                const ent = node.data?.entityId
+                  ? entityMap.get(String(node.data.entityId))
+                  : undefined;
+                const color = (ent?.color ??
+                  node.data?.color ??
+                  'indigo') as keyof typeof ACCENT_COLORS;
+                return ACCENT_COLORS[color]?.hex ?? '#6366f1';
+              }}
+              maskColor={palette.minimapMask}
+            />
+          )}
         </div>
       </ReactFlow>
     </div>

@@ -96,6 +96,11 @@
   display: block !important;
 }
 
+.collapsible-controls-shell .react-flow__controls {
+  position: static !important;
+  margin: 0 !important;
+}
+
 .react-flow__edge-textbg {
   rx: 6px;
   ry: 6px;
