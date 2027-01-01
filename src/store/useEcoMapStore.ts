@@ -174,6 +174,7 @@ export interface EcoMapStoreState {
   hoveredNodeId: string | null;
   hoveredEdgeId: string | null;
   focusHighlightEnabled: boolean;
+  selectionMode: boolean;
   connectMode: boolean;
   connectSourceNodeId: string | null;
   defaultRelationType: RelationType;
@@ -282,6 +283,9 @@ export interface EcoMapStoreState {
   setHoveredNodeId: (id: string | null) => void;
   setHoveredEdgeId: (id: string | null) => void;
   setFocusHighlightEnabled: (enabled: boolean) => void;
+  setSelectionMode: (enabled: boolean) => void;
+  selectAllNodesOnActiveBoard: () => void;
+  clearSelection: () => void;
   setConnectMode: (enabled: boolean) => void;
   setDefaultRelationType: (type: RelationType) => void;
   setViewportCenter: (pos: { x: number; y: number }) => void;
@@ -380,6 +384,53 @@ export interface EcoMapStoreState {
   alignSelectedNodes: (nodeIds: string[], mode: MultiAlignMode) => void;
   groupSelectedNodes: (nodeIds: string[]) => void;
   updateMultipleNodesColor: (nodeIds: string[], color: AccentColor) => void;
+  updateMultipleNodesEntityPatch: (
+    nodeIds: string[],
+    patch: Partial<
+      Pick<
+        EntityProfile,
+        | 'kind'
+        | 'role'
+        | 'color'
+        | 'ageOrSpec'
+        | 'genderOrType'
+        | 'genogramGender'
+        | 'isDeceased'
+        | 'generation'
+      >
+    >
+  ) => void;
+  updateMultipleNodesAffiliations: (
+    nodeIds: string[],
+    mode: 'add' | 'replace' | 'clear',
+    affiliation?: string
+  ) => void;
+  updateMultipleNodesTags: (
+    nodeIds: string[],
+    mode: 'add' | 'remove' | 'clear',
+    tag?: string
+  ) => void;
+  updateMultipleNodesDataPatch: (
+    nodeIds: string[],
+    patch: Partial<
+      Pick<EcoNodeData, 'minimized' | 'isKeyPerson' | 'statusNote' | 'linkedBoardId'>
+    >
+  ) => void;
+  updateMultipleNodesGroupLink: (
+    nodeIds: string[],
+    groupId: string,
+    linked: boolean
+  ) => void;
+  updateMultipleNodesCustomField: (
+    nodeIds: string[],
+    fieldId: string,
+    value: string | number | boolean
+  ) => void;
+  updateMultipleEdgesData: (
+    edgeIds: string[],
+    patch: Partial<EcoEdgeData>
+  ) => void;
+  deleteMultipleEdges: (edgeIds: string[]) => void;
   setMultipleNodesMinimized: (nodeIds: string[], minimized: boolean) => void;
   deleteMultipleNodes: (nodeIds: string[]) => void;
 }
@@ -455,6 +506,7 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
     hoveredNodeId: null,
     hoveredEdgeId: null,
     focusHighlightEnabled: true,
+    selectionMode: false,
     connectMode: false,
     connectSourceNodeId: null,
     defaultRelationType: 'trust',
@@ -1124,8 +1176,53 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
     setConnectMode: (enabled) =>
       set({
         connectMode: enabled,
+        selectionMode: enabled ? false : get().selectionMode,
         connectSourceNodeId: enabled ? get().selectedNodeId : null,
       }),
+
+    setSelectionMode: (enabled) =>
+      set((state) => ({
+        selectionMode: enabled,
+        connectMode: enabled ? false : state.connectMode,
+        connectSourceNodeId: enabled ? null : state.connectSourceNodeId,
+      })),
+
+    selectAllNodesOnActiveBoard: () => {
+      const board = get().getActiveBoard();
+      const collapsedGroupIds = new Set(
+        board.nodes
+          .filter((n) => n.data.kind === 'group' && n.data.groupCollapsed)
+          .map((n) => n.id)
+      );
+      const selectableIds = new Set<string>();
+      for (const n of board.nodes) {
+        if (n.data.kind === 'group') continue;
+        const gids = getNodeLinkedGroupIds(n.data);
+        if (gids.some((gid) => collapsedGroupIds.has(gid))) continue;
+        selectableIds.add(n.id);
+      }
+      if (selectableIds.size === 0) return;
+
+      updateActiveBoard((b) => ({
+        ...b,
+        nodes: b.nodes.map((n) => ({
+          ...n,
+          selected: selectableIds.has(n.id),
+        })),
+        edges: b.edges.map((e) => (e.selected ? { ...e, selected: false } : e)),
+      }));
+      const onlyOne = selectableIds.size === 1 ? Array.from(selectableIds)[0] : null;
+      set({ selectedNodeId: onlyOne, selectedEdgeId: null });
+    },
+
+    clearSelection: () => {
+      updateActiveBoard((b) => ({
+        ...b,
+        nodes: b.nodes.map((n) => (n.selected ? { ...n, selected: false } : n)),
+        edges: b.edges.map((e) => (e.selected ? { ...e, selected: false } : e)),
+      }));
+      set({ selectedNodeId: null, selectedEdgeId: null });
+    },
 
     setDefaultRelationType: (type) => set({ defaultRelationType: type }),
 
@@ -2193,6 +2290,231 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
               }
             : b
         ),
+      }));
+    },
+
+    updateMultipleNodesEntityPatch: (nodeIds, patch) => {
+      if (nodeIds.length === 0) return;
+      const board = get().getActiveBoard();
+      const idSet = new Set(nodeIds);
+      const entityIds = new Set<string>();
+      board.nodes.forEach((n) => {
+        if (idSet.has(n.id) && n.data.kind !== 'group' && n.data.entityId) {
+          entityIds.add(n.data.entityId);
+        }
+      });
+
+      get().pushSnapshot();
+      const now = new Date().toISOString();
+      updateActiveProject((p) => ({
+        ...p,
+        entities: p.entities.map((e) =>
+          entityIds.has(e.id) ? { ...e, ...patch, updatedAt: now } : e
+        ),
+        boards: p.boards.map((b) => ({
+          ...b,
+          nodes: b.nodes.map((n) => {
+            const matchById = b.id === p.activeBoardId && idSet.has(n.id);
+            const matchByEntity =
+              n.data.entityId !== undefined && entityIds.has(n.data.entityId);
+            if ((!matchById && !matchByEntity) || n.data.kind === 'group') {
+              return n;
+            }
+            const nextData = { ...n.data };
+            if (patch.kind !== undefined) nextData.kind = patch.kind;
+            if (patch.color !== undefined) nextData.color = patch.color;
+            return { ...n, data: nextData };
+          }),
+          updatedAt: now,
+        })),
+      }));
+    },
+
+    updateMultipleNodesAffiliations: (nodeIds, mode, affiliation) => {
+      if (nodeIds.length === 0) return;
+      const trimmed = (affiliation ?? '').trim();
+      if ((mode === 'add' || mode === 'replace') && !trimmed) return;
+
+      const board = get().getActiveBoard();
+      const idSet = new Set(nodeIds);
+      const entityIds = new Set<string>();
+      board.nodes.forEach((n) => {
+        if (idSet.has(n.id) && n.data.kind !== 'group' && n.data.entityId) {
+          entityIds.add(n.data.entityId);
+        }
+      });
+      if (entityIds.size === 0) return;
+
+      get().pushSnapshot();
+      const now = new Date().toISOString();
+      updateActiveProject((p) => ({
+        ...p,
+        entities: p.entities.map((e) => {
+          if (!entityIds.has(e.id)) return e;
+          const current = getEntityAffiliations(e);
+          const nextList =
+            mode === 'clear'
+              ? []
+              : mode === 'replace'
+              ? [trimmed]
+              : current.includes(trimmed)
+              ? current
+              : [...current, trimmed];
+          return {
+            ...e,
+            ...buildAffiliationsPatch(nextList),
+            updatedAt: now,
+          };
+        }),
+      }));
+    },
+
+    updateMultipleNodesTags: (nodeIds, mode, tag) => {
+      if (nodeIds.length === 0) return;
+      const clean = (tag ?? '').trim().replace(/^#/, '');
+      if ((mode === 'add' || mode === 'remove') && !clean) return;
+
+      const board = get().getActiveBoard();
+      const idSet = new Set(nodeIds);
+      const entityIds = new Set<string>();
+      board.nodes.forEach((n) => {
+        if (idSet.has(n.id) && n.data.kind !== 'group' && n.data.entityId) {
+          entityIds.add(n.data.entityId);
+        }
+      });
+      if (entityIds.size === 0) return;
+
+      get().pushSnapshot();
+      const now = new Date().toISOString();
+      updateActiveProject((p) => ({
+        ...p,
+        entities: p.entities.map((e) => {
+          if (!entityIds.has(e.id)) return e;
+          const nextTags =
+            mode === 'clear'
+              ? []
+              : mode === 'remove'
+              ? e.tags.filter((t) => t !== clean)
+              : e.tags.includes(clean)
+              ? e.tags
+              : [...e.tags, clean];
+          return { ...e, tags: nextTags, updatedAt: now };
+        }),
+      }));
+    },
+
+    updateMultipleNodesDataPatch: (nodeIds, patch) => {
+      if (nodeIds.length === 0) return;
+      const idSet = new Set(nodeIds);
+      get().pushSnapshot();
+      updateActiveBoard((b) => ({
+        ...b,
+        nodes: b.nodes.map((n) =>
+          idSet.has(n.id) && n.data.kind !== 'group'
+            ? { ...n, data: { ...n.data, ...patch } }
+            : n
+        ),
+      }));
+    },
+
+    updateMultipleNodesGroupLink: (nodeIds, groupId, linked) => {
+      if (nodeIds.length === 0) return;
+      const idSet = new Set(nodeIds);
+      const entityMap = new Map(
+        get()
+          .getActiveProject()
+          .entities.map((e) => [e.id, e])
+      );
+      get().pushSnapshot();
+      updateActiveBoard((b) => {
+        let nextNodes = b.nodes.map((n) => {
+          if (!idSet.has(n.id) || n.data.kind === 'group') return n;
+          const current = getNodeLinkedGroupIds(n.data);
+          const nextIds = linked
+            ? current.includes(groupId)
+              ? current
+              : [...current, groupId]
+            : current.filter((id) => id !== groupId);
+          return {
+            ...n,
+            data: { ...n.data, ...buildLinkedGroupPatch(nextIds) },
+          };
+        });
+        nextNodes = fitGroupsToLinkedNodes(nextNodes, entityMap, groupId);
+        return { ...b, nodes: nextNodes };
+      });
+    },
+
+    updateMultipleNodesCustomField: (nodeIds, fieldId, value) => {
+      if (nodeIds.length === 0) return;
+      const board = get().getActiveBoard();
+      const idSet = new Set(nodeIds);
+      const entityIds = new Set<string>();
+      board.nodes.forEach((n) => {
+        if (idSet.has(n.id) && n.data.kind !== 'group' && n.data.entityId) {
+          entityIds.add(n.data.entityId);
+        }
+      });
+      if (entityIds.size === 0) return;
+
+      get().pushSnapshot();
+      const now = new Date().toISOString();
+      updateActiveProject((p) => ({
+        ...p,
+        entities: p.entities.map((e) =>
+          entityIds.has(e.id)
+            ? {
+                ...e,
+                customValues: { ...e.customValues, [fieldId]: value },
+                updatedAt: now,
+              }
+            : e
+        ),
+      }));
+    },
+
+    updateMultipleEdgesData: (edgeIds, patch) => {
+      if (edgeIds.length === 0) return;
+      const idSet = new Set(edgeIds);
+      get().pushSnapshot();
+      updateActiveBoard((b) => ({
+        ...b,
+        edges: b.edges.map((e) => {
+          if (!idSet.has(e.id)) return e;
+          const prevData = e.data ?? buildDefaultEdgeData();
+          let nextData: EcoEdgeData = { ...prevData, ...patch };
+          if (patch.relationType && patch.relationType !== prevData.relationType) {
+            const meta = RELATION_TYPE_META[patch.relationType];
+            nextData = {
+              ...nextData,
+              color: patch.color ?? meta.defaultColor,
+              dashed: patch.dashed ?? meta.defaultDashed,
+              zigzag: patch.zigzag ?? meta.defaultZigzag,
+              strength: patch.strength ?? meta.defaultStrength,
+            };
+          }
+          return {
+            ...e,
+            animated: nextData.animated,
+            data: nextData,
+          };
+        }),
+      }));
+    },
+
+    deleteMultipleEdges: (edgeIds) => {
+      if (edgeIds.length === 0) return;
+      const idSet = new Set(edgeIds);
+      get().pushSnapshot();
+      updateActiveBoard((b) => ({
+        ...b,
+        edges: b.edges.filter((e) => !idSet.has(e.id)),
+      }));
+      set((state) => ({
+        selectedEdgeId:
+          state.selectedEdgeId && idSet.has(state.selectedEdgeId)
+            ? null
+            : state.selectedEdgeId,
       }));
     },
 

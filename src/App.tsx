@@ -144,7 +144,11 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          <EcoMapCanvas canvasWrapperRef={canvasWrapperRef} />
+          <EcoMapCanvas
+            canvasWrapperRef={canvasWrapperRef}
+            showRight={showRight}
+            onOpenRight={() => setShowRight(true)}
+          />
         </div>
 
         {/* 右：選択キャラクター設定・関係性詳細・マップ設定インスペクタ */}

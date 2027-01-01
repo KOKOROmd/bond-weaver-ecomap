@@ -106,6 +106,18 @@
   ry: 6px;
 }
 
+/* 範囲選択（マーキー）の矩形スタイル */
+.react-flow__selection {
+  background: rgba(99, 102, 241, 0.14) !important;
+  border: 1.5px dashed rgba(99, 102, 241, 0.85) !important;
+  border-radius: 6px;
+}
+.react-flow__nodesselection-rect {
+  background: rgba(99, 102, 241, 0.06) !important;
+  border: 1.5px dashed rgba(99, 102, 241, 0.6) !important;
+  border-radius: 10px;
+}
+
 /* 陣営・グループ枠は上部ヘッダーと選択中のリサイズハンドルのみクリック・操作可能にする */
 .react-flow__node.react-flow__node-groupFrame,
 .react-flow__node.react-flow__node-groupFrame.draggable,

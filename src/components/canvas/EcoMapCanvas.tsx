@@ -7,6 +7,7 @@ import {
   BackgroundVariant,
   ConnectionMode,
   MarkerType,
+  SelectionMode,
   useReactFlow,
   type NodeTypes,
   type EdgeTypes,
@@ -21,7 +22,9 @@ import {
   AlignStartVertical,
   AlignVerticalSpaceAround,
   ArrowLeftRight,
+  BoxSelect,
   Building2,
+  CheckSquare,
   ChevronDown,
   ChevronUp,
   Copy,
@@ -75,6 +78,8 @@ const edgeTypes: EdgeTypes = {
 
 interface EcoMapCanvasProps {
   canvasWrapperRef: React.RefObject<HTMLDivElement | null>;
+  showRight?: boolean;
+  onOpenRight?: () => void;
 }
 
 /**
@@ -94,6 +99,8 @@ function getShortDisplayName(
 
 export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
   canvasWrapperRef,
+  showRight = true,
+  onOpenRight,
 }) => {
   const uiTheme = useEcoMapStore((s) => s.uiTheme);
   const palette = UI_THEMES[uiTheme];
@@ -137,6 +144,13 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
   const setHoveredNodeId = useEcoMapStore((s) => s.setHoveredNodeId);
   const setViewportCenter = useEcoMapStore((s) => s.setViewportCenter);
   const setIsCompactZoom = useEcoMapStore((s) => s.setIsCompactZoom);
+
+  const selectionMode = useEcoMapStore((s) => s.selectionMode);
+  const setSelectionMode = useEcoMapStore((s) => s.setSelectionMode);
+  const selectAllNodesOnActiveBoard = useEcoMapStore(
+    (s) => s.selectAllNodesOnActiveBoard
+  );
+  const clearSelection = useEcoMapStore((s) => s.clearSelection);
 
   const connectMode = useEcoMapStore((s) => s.connectMode);
   const connectSourceNodeId = useEcoMapStore((s) => s.connectSourceNodeId);
@@ -431,7 +445,7 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
     clearPendingFitView,
   ]);
 
-  // Ctrl+Z / Ctrl+Y / Escape ショートカット（モーダル表示中は背後の Undo/Redo を止める）
+  // Ctrl+Z / Ctrl+Y / Ctrl+A / Escape ショートカット（モーダル表示中は背後の操作を止める）
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -441,6 +455,14 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
         }
         if (connectMode) {
           setConnectMode(false);
+          return;
+        }
+        if (multiSelectedCardNodes.length > 0) {
+          clearSelection();
+          return;
+        }
+        if (selectionMode) {
+          setSelectionMode(false);
           return;
         }
       }
@@ -457,7 +479,10 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
       ) {
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        selectAllNodesOnActiveBoard();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) redo();
         else undo();
@@ -468,7 +493,18 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [undo, redo, connectMode, setConnectMode, contextMenu]);
+  }, [
+    undo,
+    redo,
+    connectMode,
+    setConnectMode,
+    selectionMode,
+    setSelectionMode,
+    multiSelectedCardNodes.length,
+    clearSelection,
+    selectAllNodesOnActiveBoard,
+    contextMenu,
+  ]);
 
   // アクティブな関係フォーカス基準ノード（ホバー優先、なければ選択中カードノード）
   const activeFocusNodeId = useMemo(() => {
@@ -1103,6 +1139,17 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
             ))}
           </div>
           <div className="h-4 w-px bg-slate-500/30" />
+          {!showRight && onOpenRight && (
+            <button
+              type="button"
+              title="右パネルを開いて選択中ノード・関係線の詳細を一括設定"
+              onClick={onOpenRight}
+              className="inline-flex items-center gap-1 rounded bg-indigo-600 px-2 py-1 font-semibold text-white hover:bg-indigo-500 transition"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>一括設定</span>
+            </button>
+          )}
           <button
             type="button"
             title="選択ノードをこのマップから削除"
@@ -1112,8 +1159,49 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
             <Trash2 className="h-3.5 w-3.5" />
             <span>削除</span>
           </button>
+          <button
+            type="button"
+            title="選択を解除 (Esc)"
+            onClick={clearSelection}
+            className={`rounded p-1 transition ${
+              palette.isLight
+                ? 'text-slate-500 hover:bg-slate-200 hover:text-slate-900'
+                : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
+
+      {/* 範囲選択モードバナー（複数選択バーが表示されていないとき） */}
+      {!isExporting &&
+        selectionMode &&
+        !connectMode &&
+        multiSelectedCardNodes.length < 2 && (
+          <div className="pointer-events-auto absolute left-1/2 top-3 z-30 -translate-x-1/2 flex items-center gap-2.5 rounded-full border border-indigo-400/60 bg-indigo-950/95 px-4 py-1.5 text-xs text-indigo-100 shadow-xl">
+            <BoxSelect className="h-3.5 w-3.5 text-indigo-300 shrink-0" />
+            <span>
+              <strong>範囲選択モード</strong>：左ドラッグで囲んで複数選択（中/右ドラッグで画面移動・右パネルで一括設定）
+            </span>
+            <button
+              type="button"
+              onClick={selectAllNodesOnActiveBoard}
+              className="inline-flex items-center gap-1 rounded-full bg-indigo-700/80 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-indigo-600 transition"
+            >
+              <CheckSquare className="h-3 w-3" />
+              全選択
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectionMode(false)}
+              className="inline-flex items-center gap-1 rounded-full bg-indigo-800/80 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-indigo-700 transition"
+            >
+              <X className="h-3 w-3" />
+              終了 (Esc)
+            </button>
+          </div>
+        )}
 
       {/* 右クリックコンテキストメニュー */}
       {contextMenu && (
@@ -1357,12 +1445,37 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
             handleConnectClickOnNode(node.id);
             return;
           }
+          if (e.shiftKey || e.ctrlKey || e.metaKey) {
+            return;
+          }
           setSelectedNodeId(node.id);
         }}
-        onEdgeClick={(_e, edge) => {
+        onEdgeClick={(e, edge) => {
           setContextMenu(null);
+          if (e.shiftKey || e.ctrlKey || e.metaKey) {
+            return;
+          }
           setSelectedEdgeId(edge.id);
         }}
+        onSelectionChange={({ nodes: selNodes, edges: selEdges }) => {
+          const cardNodes = selNodes.filter((n) => n.data?.kind !== 'group');
+          if (cardNodes.length >= 2 || selEdges.length >= 2) {
+            if (selectedNodeId !== null) setSelectedNodeId(null);
+            if (selectedEdgeId !== null) setSelectedEdgeId(null);
+          } else if (cardNodes.length === 1 && selEdges.length === 0) {
+            if (selectedNodeId !== cardNodes[0].id) {
+              setSelectedNodeId(cardNodes[0].id);
+            }
+          } else if (selEdges.length === 1 && cardNodes.length === 0) {
+            if (selectedEdgeId !== selEdges[0].id) {
+              setSelectedEdgeId(selEdges[0].id);
+            }
+          }
+        }}
+        selectionOnDrag={selectionMode && !connectMode}
+        panOnDrag={selectionMode && !connectMode ? [1, 2] : true}
+        selectionMode={SelectionMode.Partial}
+        multiSelectionKeyCode={['Shift', 'Control', 'Meta']}
         onPaneClick={() => {
           setContextMenu(null);
           setSelectedNodeId(null);

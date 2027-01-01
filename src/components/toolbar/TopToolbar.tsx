@@ -36,6 +36,7 @@ import {
   Network,
   PenTool,
   GitCompare,
+  BoxSelect,
 } from 'lucide-react';
 import { useEcoMapStore } from '../../store/useEcoMapStore';
 import type {
@@ -120,6 +121,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
 
   const connectMode = useEcoMapStore((s) => s.connectMode);
   const setConnectMode = useEcoMapStore((s) => s.setConnectMode);
+  const selectionMode = useEcoMapStore((s) => s.selectionMode);
+  const setSelectionMode = useEcoMapStore((s) => s.setSelectionMode);
   const focusHighlightEnabled = useEcoMapStore((s) => s.focusHighlightEnabled);
   const setFocusHighlightEnabled = useEcoMapStore(
     (s) => s.setFocusHighlightEnabled
@@ -440,8 +443,24 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           </div>
         </div>
 
-        {/* クリック接続 / 切離モード ＋ 規定の関係タイプ */}
+        {/* 範囲選択モード・クリック接続 / 切離モード ＋ 規定の関係タイプ */}
         <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setSelectionMode(!selectionMode)}
+            title="ドラッグで範囲選択し、複数ノード・関係線の設定を一括変更するモード（通常時は Shift+ドラッグでも範囲選択可）"
+            className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
+              selectionMode
+                ? 'border-indigo-500 bg-indigo-600 text-white shadow-md shadow-indigo-600/30'
+                : isLight
+                ? 'border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+                : 'border-indigo-500/40 bg-indigo-950/40 text-indigo-300 hover:bg-indigo-900/50'
+            }`}
+          >
+            <BoxSelect className="h-3.5 w-3.5" />
+            <span>{selectionMode ? '範囲選択中' : '範囲選択'}</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setConnectMode(!connectMode)}

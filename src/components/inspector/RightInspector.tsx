@@ -18,6 +18,7 @@ import {
   Shield,
 } from 'lucide-react';
 import { useEcoMapStore } from '../../store/useEcoMapStore';
+import { BulkEditInspector } from './BulkEditInspector';
 import {
   formatEntityAffiliations,
   getEntityAffiliations,
@@ -175,6 +176,16 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     [board.edges, selectedEdgeId]
   );
 
+  const multiSelectedCardNodes = useMemo(
+    () => board.nodes.filter((n) => n.selected && n.data.kind !== 'group'),
+    [board.nodes]
+  );
+
+  const multiSelectedEdges = useMemo(
+    () => board.edges.filter((e) => e.selected),
+    [board.edges]
+  );
+
   const affiliationSuggestions = useMemo(() => {
     const s = new Set<string>();
     for (const e of project.entities) {
@@ -214,6 +225,17 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     const e = n.data.entityId ? entityMap.get(n.data.entityId) : undefined;
     return e?.name ?? n.data.title ?? '（無題）';
   };
+
+  // ===== 0. 複数選択（範囲選択）時：一括設定パネル =====
+  if (multiSelectedCardNodes.length >= 2 || multiSelectedEdges.length >= 2) {
+    return (
+      <BulkEditInspector
+        selectedNodes={multiSelectedCardNodes}
+        selectedEdges={multiSelectedEdges}
+        onOpenCustomFields={onOpenCustomFields}
+      />
+    );
+  }
 
   // ===== 1. 関係線（エッジ）選択時 =====
   if (selectedEdge) {
@@ -1932,6 +1954,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         <div className="rounded-xl border border-indigo-500/25 bg-indigo-500/10 p-3 text-[11px] leading-relaxed text-indigo-300">
           <div className="font-bold mb-1">操作のヒント</div>
           <ul className="list-disc pl-4 space-y-1 opacity-90">
+            <li>上部<strong>「範囲選択」</strong>（または <strong>Shift+ドラッグ</strong> / <strong>Ctrl+A</strong>）で複数要素を囲むと、右パネルで設定を一括変更できます</li>
             <li>キャンバスの空白を<strong>ダブルクリック</strong>で新規人物を追加</li>
             <li>カードの<strong>リンクアイコン</strong>または上部<strong>「関係接続」</strong>でクリックするだけで関係を結べます</li>
             <li>関係線をクリックすると<strong>非対称な感情（A→B / B→A）</strong>や<strong>対立ギザギザ線</strong>を設定できます</li>
