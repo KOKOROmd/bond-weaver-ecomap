@@ -1,6 +1,7 @@
 import { toPng, toSvg } from 'html-to-image';
 import { getNodesBounds, getViewportForBounds } from '@xyflow/react';
 import type {
+  AppEcoEdge,
   AppEcoNode,
   EcoMapBoard,
   EcoMapProject,
@@ -8,6 +9,10 @@ import type {
   SuiteExportEnvelope,
 } from '../types/ecomap';
 import { ECO_NODE_KIND_META, RELATION_TYPE_META } from './colors';
+import {
+  collectUsedLegendEntries,
+  type LegendEntry,
+} from '../components/canvas/MapLegend';
 
 function sanitizeMermaid(text: string): string {
   return text.replace(/"/g, '”').replace(/\r?\n/g, ' ').trim();
@@ -282,12 +287,156 @@ export function downloadTextFile(
   URL.revokeObjectURL(url);
 }
 
+function drawLegendOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  entries: LegendEntry[],
+  canvasWidth: number,
+  canvasHeight: number,
+  pixelRatio: number,
+  isLight: boolean
+) {
+  if (entries.length === 0) return;
+  const s = pixelRatio;
+  const padX = 14 * s;
+  const padY = 10 * s;
+  const rowH = 20 * s;
+  const headerH = 22 * s;
+  const boxW = 190 * s;
+  const boxH = headerH + entries.length * rowH + padY * 2;
+  const margin = 20 * s;
+  const x = canvasWidth - boxW - margin;
+  const y = canvasHeight - boxH - margin;
+
+  ctx.save();
+  // 背景ボックス
+  ctx.fillStyle = isLight ? 'rgba(255,255,255,0.94)' : 'rgba(15,23,42,0.92)';
+  ctx.strokeStyle = isLight ? '#cbd5e1' : '#334155';
+  ctx.lineWidth = 1.2 * s;
+  ctx.beginPath();
+  ctx.roundRect(x, y, boxW, boxH, 10 * s);
+  ctx.fill();
+  ctx.stroke();
+
+  // タイトル
+  ctx.fillStyle = isLight ? '#334155' : '#e2e8f0';
+  ctx.font = `bold ${11 * s}px sans-serif`;
+  ctx.textBaseline = 'middle';
+  ctx.fillText('凡例', x + padX, y + padY + headerH / 2 - 2 * s);
+
+  // 区切り線
+  ctx.strokeStyle = isLight ? '#e2e8f0' : '#1e293b';
+  ctx.beginPath();
+  ctx.moveTo(x + padX, y + padY + headerH);
+  ctx.lineTo(x + boxW - padX, y + padY + headerH);
+  ctx.stroke();
+
+  // 各項目
+  entries.forEach((entry, idx) => {
+    const ry = y + padY + headerH + idx * rowH + rowH / 2 + 2 * s;
+    const lx1 = x + padX;
+    const lx2 = x + padX + 28 * s;
+
+    ctx.save();
+    ctx.strokeStyle = entry.colorHex;
+    ctx.lineWidth = 2.2 * s;
+    ctx.setLineDash(entry.dashed ? [4 * s, 3 * s] : []);
+    ctx.beginPath();
+    if (entry.zigzag) {
+      ctx.moveTo(lx1, ry);
+      const segs = 6;
+      const step = (lx2 - lx1) / segs;
+      for (let i = 1; i < segs; i++) {
+        ctx.lineTo(lx1 + i * step, ry + (i % 2 === 0 ? 3.5 * s : -3.5 * s));
+      }
+      ctx.lineTo(lx2, ry);
+    } else if (entry.genogramStyle === 'close') {
+      ctx.lineWidth = 1.6 * s;
+      ctx.moveTo(lx1, ry - 2 * s);
+      ctx.lineTo(lx2, ry - 2 * s);
+      ctx.moveTo(lx1, ry + 2 * s);
+      ctx.lineTo(lx2, ry + 2 * s);
+    } else if (entry.genogramStyle === 'fused') {
+      ctx.lineWidth = 1.3 * s;
+      ctx.moveTo(lx1, ry - 3 * s);
+      ctx.lineTo(lx2, ry - 3 * s);
+      ctx.moveTo(lx1, ry);
+      ctx.lineTo(lx2, ry);
+      ctx.moveTo(lx1, ry + 3 * s);
+      ctx.lineTo(lx2, ry + 3 * s);
+    } else {
+      ctx.moveTo(lx1, ry);
+      ctx.lineTo(lx2, ry);
+    }
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.fillStyle = isLight ? '#1e293b' : '#f1f5f9';
+    ctx.font = `500 ${11 * s}px sans-serif`;
+    ctx.fillText(entry.label, lx2 + 10 * s, ry);
+  });
+
+  ctx.restore();
+}
+
+function buildLegendSvgSnippet(
+  entries: LegendEntry[],
+  imageWidth: number,
+  imageHeight: number,
+  isLight: boolean
+): string {
+  if (entries.length === 0) return '';
+  const padX = 14;
+  const padY = 10;
+  const rowH = 20;
+  const headerH = 22;
+  const boxW = 190;
+  const boxH = headerH + entries.length * rowH + padY * 2;
+  const x = imageWidth - boxW - 20;
+  const y = imageHeight - boxH - 20;
+  const bg = isLight ? 'rgba(255,255,255,0.94)' : 'rgba(15,23,42,0.92)';
+  const border = isLight ? '#cbd5e1' : '#334155';
+  const titleColor = isLight ? '#334155' : '#e2e8f0';
+  const textColor = isLight ? '#1e293b' : '#f1f5f9';
+  const esc = (s: string) =>
+    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  const rows = entries
+    .map((entry, idx) => {
+      const ry = y + padY + headerH + idx * rowH + rowH / 2 + 2;
+      const lx1 = x + padX;
+      const lx2 = x + padX + 28;
+      let lineSvg = `<line x1="${lx1}" y1="${ry}" x2="${lx2}" y2="${ry}" stroke="${entry.colorHex}" stroke-width="2.2"${
+        entry.dashed ? ' stroke-dasharray="4 3"' : ''
+      } />`;
+      if (entry.zigzag) {
+        lineSvg = `<path d="M ${lx1} ${ry} L ${lx1 + 5} ${ry - 3.5} L ${lx1 + 10} ${ry + 3.5} L ${lx1 + 15} ${ry - 3.5} L ${lx1 + 20} ${ry + 3.5} L ${lx2} ${ry}" fill="none" stroke="${entry.colorHex}" stroke-width="2" />`;
+      } else if (entry.genogramStyle === 'close') {
+        lineSvg = `<line x1="${lx1}" y1="${ry - 2}" x2="${lx2}" y2="${ry - 2}" stroke="${entry.colorHex}" stroke-width="1.6" /><line x1="${lx1}" y1="${ry + 2}" x2="${lx2}" y2="${ry + 2}" stroke="${entry.colorHex}" stroke-width="1.6" />`;
+      } else if (entry.genogramStyle === 'fused') {
+        lineSvg = `<line x1="${lx1}" y1="${ry - 3}" x2="${lx2}" y2="${ry - 3}" stroke="${entry.colorHex}" stroke-width="1.3" /><line x1="${lx1}" y1="${ry}" x2="${lx2}" y2="${ry}" stroke="${entry.colorHex}" stroke-width="1.3" /><line x1="${lx1}" y1="${ry + 3}" x2="${lx2}" y2="${ry + 3}" stroke="${entry.colorHex}" stroke-width="1.3" />`;
+      }
+      return `${lineSvg}<text x="${lx2 + 10}" y="${ry + 4}" font-size="11" font-family="sans-serif" fill="${textColor}">${esc(entry.label)}</text>`;
+    })
+    .join('');
+
+  return `<g>
+    <rect x="${x}" y="${y}" width="${boxW}" height="${boxH}" rx="10" fill="${bg}" stroke="${border}" stroke-width="1.2" />
+    <text x="${x + padX}" y="${y + padY + 13}" font-size="11" font-weight="bold" font-family="sans-serif" fill="${titleColor}">凡例</text>
+    ${rows}
+  </g>`;
+}
+
 export async function exportBoardAsImage(
   canvasWrapperEl: HTMLElement,
   nodes: AppEcoNode[],
   filenameBase: string,
   format: 'png' | 'svg',
-  backgroundColor = '#020617'
+  backgroundColor = '#020617',
+  optionsExtra?: {
+    edges?: AppEcoEdge[];
+    includeLegend?: boolean;
+    isLight?: boolean;
+  }
 ): Promise<void> {
   const viewportEl = canvasWrapperEl.querySelector(
     '.react-flow__viewport'
@@ -310,11 +459,12 @@ export async function exportBoardAsImage(
     0.1
   );
 
+  const pixelRatio = format === 'png' ? 2 : 1;
   const options = {
     backgroundColor,
     width: imageWidth,
     height: imageHeight,
-    pixelRatio: format === 'png' ? 2 : 1,
+    pixelRatio,
     style: {
       width: `${imageWidth}px`,
       height: `${imageHeight}px`,
@@ -322,10 +472,62 @@ export async function exportBoardAsImage(
     },
   };
 
-  const dataUrl =
+  let dataUrl =
     format === 'png'
       ? await toPng(viewportEl, options)
       : await toSvg(viewportEl, options);
+
+  const legendEntries =
+    optionsExtra?.includeLegend !== false && optionsExtra?.edges
+      ? collectUsedLegendEntries(optionsExtra.edges)
+      : [];
+
+  if (legendEntries.length > 0) {
+    const isLight = Boolean(optionsExtra?.isLight);
+    if (format === 'png') {
+      dataUrl = await new Promise<string>((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = img.width;
+          canvas.height = img.height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(dataUrl);
+            return;
+          }
+          ctx.drawImage(img, 0, 0);
+          drawLegendOnCanvas(
+            ctx,
+            legendEntries,
+            canvas.width,
+            canvas.height,
+            pixelRatio,
+            isLight
+          );
+          resolve(canvas.toDataURL('image/png'));
+        };
+        img.onerror = () => resolve(dataUrl);
+        img.src = dataUrl;
+      });
+    } else if (format === 'svg' && dataUrl.startsWith('data:image/svg+xml')) {
+      try {
+        const commaIdx = dataUrl.indexOf(',');
+        const header = dataUrl.slice(0, commaIdx + 1);
+        const body = decodeURIComponent(dataUrl.slice(commaIdx + 1));
+        const snippet = buildLegendSvgSnippet(
+          legendEntries,
+          imageWidth,
+          imageHeight,
+          isLight
+        );
+        const updated = body.replace(/<\/svg>\s*$/i, `${snippet}</svg>`);
+        dataUrl = header + encodeURIComponent(updated);
+      } catch {
+        // 凡例合成失敗時は元SVGをそのまま出力
+      }
+    }
+  }
 
   const a = document.createElement('a');
   a.href = dataUrl;

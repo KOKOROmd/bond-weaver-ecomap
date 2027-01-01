@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   PanelLeft,
   PanelRight,
@@ -28,6 +28,9 @@ import {
   Download,
   ArrowLeft,
   X,
+  ChevronDown,
+  ChevronUp,
+  Check,
 } from 'lucide-react';
 import { useEcoMapStore } from '../../store/useEcoMapStore';
 import type {
@@ -36,7 +39,12 @@ import type {
   RelationType,
   UiThemeMode,
 } from '../../types/ecomap';
-import { RELATION_TYPE_META, UI_THEMES } from '../../utils/colors';
+import {
+  ECO_NODE_KIND_META,
+  RELATION_TYPE_META,
+  UI_THEMES,
+} from '../../utils/colors';
+import { collectSearchMatches } from '../../utils/search';
 
 interface TopToolbarProps {
   onToggleLeft: () => void;
@@ -126,10 +134,73 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   const setSearchQuery = useEcoMapStore((s) => s.setSearchQuery);
   const filterAffiliation = useEcoMapStore((s) => s.filterAffiliation);
   const setFilterAffiliation = useEcoMapStore((s) => s.setFilterAffiliation);
+  const filterKind = useEcoMapStore((s) => s.filterKind);
+  const setFilterKind = useEcoMapStore((s) => s.setFilterKind);
+  const requestFocusNode = useEcoMapStore((s) => s.requestFocusNode);
+  const requestFocusEdge = useEcoMapStore((s) => s.requestFocusEdge);
 
   const [showGroupMenu, setShowGroupMenu] = useState(false);
+  const [showLayoutMenu, setShowLayoutMenu] = useState(false);
   const [groupText, setGroupText] = useState('味方陣営, 中立勢力, 敵対陣営');
   const [groupOrientation, setGroupOrientation] = useState<'horizontal' | 'vertical'>('vertical');
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const isComposingRef = useRef(false);
+  const [matchCursor, setMatchCursor] = useState(0);
+
+  const entityMap = useMemo(
+    () => new Map(project.entities.map((e) => [e.id, e])),
+    [project.entities]
+  );
+
+  const searchMatches = useMemo(
+    () =>
+      collectSearchMatches(
+        board,
+        entityMap,
+        searchQuery,
+        filterAffiliation,
+        filterKind
+      ),
+    [board, entityMap, searchQuery, filterAffiliation, filterKind]
+  );
+
+  const hasActiveSearchOrFilter =
+    searchQuery.trim() !== '' ||
+    filterAffiliation.trim() !== '' ||
+    filterKind !== '';
+
+  useEffect(() => {
+    setMatchCursor(0);
+  }, [searchQuery, filterAffiliation, filterKind, board.id]);
+
+  // Ctrl+F / Cmd+F で検索欄へフォーカス
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        if (document.querySelector('[data-modal-open="true"]')) return;
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const focusMatchAt = (index: number) => {
+    if (searchMatches.length === 0) return;
+    const normalized =
+      ((index % searchMatches.length) + searchMatches.length) %
+      searchMatches.length;
+    setMatchCursor(normalized);
+    const target = searchMatches[normalized];
+    if (target.type === 'node') {
+      requestFocusNode(target.id);
+    } else {
+      requestFocusEdge(target.id);
+    }
+  };
 
   const cardNodes = useMemo(
     () => board.nodes.filter((n) => n.data.kind !== 'group'),
@@ -398,64 +469,122 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
 
           <div className={`mx-0.5 h-4 w-px ${isLight ? 'bg-slate-300' : 'bg-slate-800'}`} />
 
-          <button
-            type="button"
-            onClick={() => autoLayoutActiveBoard('radial')}
-            title="中心人物を中央に放射状へ自動整列（エコマップ標準）"
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition ${
-              layoutMode === 'radial' ? layoutActiveClass : toolBtnClass
-            }`}
-          >
-            <Orbit className="h-3.5 w-3.5 text-amber-500" />
-            <span className="hidden xl:inline">放射整列</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => autoLayoutActiveBoard('circle')}
-            title="全員を円周上に配置（相関図標準）"
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition ${
-              layoutMode === 'circle' ? layoutActiveClass : toolBtnClass
-            }`}
-          >
-            <CircleDot className="h-3.5 w-3.5 text-sky-500" />
-            <span className="hidden xl:inline">円形</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => autoLayoutActiveBoard('affiliation')}
-            title="所属・陣営ごとに列へまとめて整列"
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition ${
-              layoutMode === 'affiliation' ? layoutActiveClass : toolBtnClass
-            }`}
-          >
-            <Columns3 className="h-3.5 w-3.5 text-emerald-500" />
-            <span className="hidden xl:inline">陣営別</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => autoLayoutActiveBoard('genogram')}
-            title="ジェノグラム・世代別に家系図として自動整列"
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition ${
-              layoutMode === 'genogram' ? layoutActiveClass : toolBtnClass
-            }`}
-          >
-            <GitFork className="h-3.5 w-3.5 text-amber-400" />
-            <span className="hidden xl:inline">家系図</span>
-          </button>
+          {/* 整列ドロップダウンメニュー（放射・円形・陣営別・家系図・被り解消を1つに集約） */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowLayoutMenu((v) => !v)}
+              title={`自動整列・被り解消（現在: ${layoutModeLabel}）`}
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition ${
+                showLayoutMenu ? layoutActiveClass : toolBtnClass
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5 text-amber-500" />
+              <span>整列</span>
+              <ChevronDown className="h-3 w-3 opacity-70" />
+            </button>
 
-          <button
-            type="button"
-            onClick={resolveOverlapsActiveBoard}
-            title={`被りを解消（適用中: ${layoutModeLabel}）`}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition ${
-              isLight
-                ? 'text-amber-800 hover:bg-amber-100'
-                : 'text-amber-300 hover:bg-slate-800'
-            }`}
-          >
-            <LayoutGrid className="h-3.5 w-3.5 text-amber-500" />
-            <span>被り解消</span>
-          </button>
+            {showLayoutMenu && (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  onClick={() => setShowLayoutMenu(false)}
+                />
+                <div
+                  className={`absolute left-0 top-full mt-2 z-50 w-56 rounded-xl border p-1.5 shadow-2xl space-y-0.5 ${
+                    isLight
+                      ? 'border-slate-200 bg-white text-slate-800'
+                      : 'border-slate-700 bg-slate-900 text-slate-100'
+                  }`}
+                >
+                  <div className="px-2 py-1 text-[10px] font-bold text-slate-400">
+                    自動配置ルール
+                  </div>
+                  {(
+                    [
+                      {
+                        mode: 'radial' as const,
+                        label: '放射整列（中心人物）',
+                        icon: Orbit,
+                        iconCls: 'text-amber-500',
+                      },
+                      {
+                        mode: 'circle' as const,
+                        label: '円形配置（相関図）',
+                        icon: CircleDot,
+                        iconCls: 'text-sky-500',
+                      },
+                      {
+                        mode: 'affiliation' as const,
+                        label: '陣営・所属別',
+                        icon: Columns3,
+                        iconCls: 'text-emerald-500',
+                      },
+                      {
+                        mode: 'genogram' as const,
+                        label: '家系図（世代別）',
+                        icon: GitFork,
+                        iconCls: 'text-amber-400',
+                      },
+                    ] as const
+                  ).map((item) => {
+                    const ItemIcon = item.icon;
+                    const active = layoutMode === item.mode;
+                    return (
+                      <button
+                        key={item.mode}
+                        type="button"
+                        onClick={() => {
+                          autoLayoutActiveBoard(item.mode);
+                          setShowLayoutMenu(false);
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] font-medium transition ${
+                          active
+                            ? layoutActiveClass
+                            : isLight
+                            ? 'hover:bg-slate-100'
+                            : 'hover:bg-slate-800'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <ItemIcon className={`h-3.5 w-3.5 ${item.iconCls}`} />
+                          <span>{item.label}</span>
+                        </span>
+                        {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+
+                  <div
+                    className={`my-1 border-t ${
+                      isLight ? 'border-slate-200' : 'border-slate-800'
+                    }`}
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resolveOverlapsActiveBoard();
+                      setShowLayoutMenu(false);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] font-semibold transition ${
+                      isLight
+                        ? 'text-amber-800 hover:bg-amber-50'
+                        : 'text-amber-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <LayoutGrid className="h-3.5 w-3.5 text-amber-500" />
+                      <span>被りを解消</span>
+                    </span>
+                    <span className="text-[10px] opacity-65">
+                      {layoutMode === 'free' ? '現在配置' : 'ルール継承'}
+                    </span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
 
           <div className={`mx-0.5 h-4 w-px ${isLight ? 'bg-slate-300' : 'bg-slate-800'}`} />
 
@@ -524,30 +653,127 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           })}
         </div>
 
-        {/* 検索ボックス */}
-        <div className="relative flex items-center">
-          <Search className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-slate-400" />
+        {/* 検索ボックス（件数表示・Enter/Shift+Enter巡回・Ctrl+F・IME変換保護） */}
+        <div
+          className={`flex items-center gap-1 rounded-lg border px-1.5 py-0.5 transition ${
+            isLight
+              ? 'border-slate-300 bg-slate-50 focus-within:border-indigo-400'
+              : 'border-slate-700 bg-slate-950 focus-within:border-indigo-400'
+          }`}
+        >
+          <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
           <input
+            ref={searchInputRef}
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="キャラ検索..."
-            className={`w-36 rounded-lg border pl-7 pr-6 py-1 text-xs outline-none transition focus:w-44 ${
-              isLight
-                ? 'border-slate-300 bg-slate-50 text-slate-800 focus:border-indigo-400'
-                : 'border-slate-700 bg-slate-950 text-slate-100 focus:border-indigo-400'
+            onCompositionStart={() => {
+              isComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              isComposingRef.current = false;
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                if (isComposingRef.current || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                if (searchMatches.length > 0) {
+                  focusMatchAt(e.shiftKey ? matchCursor - 1 : matchCursor + 1);
+                }
+              } else if (e.key === 'Escape') {
+                searchInputRef.current?.blur();
+              }
+            }}
+            placeholder="検索 (Ctrl+F)..."
+            title="人物・関係ラベルを検索（Enterで次へ / Shift+Enterで前へ）"
+            className={`w-28 bg-transparent py-0.5 text-xs outline-none transition focus:w-36 ${
+              isLight ? 'text-slate-800' : 'text-slate-100'
             }`}
           />
+
+          {hasActiveSearchOrFilter && (
+            <div className="flex items-center gap-0.5 shrink-0">
+              <span
+                className={`px-1 text-[10.5px] font-semibold tabular-nums ${
+                  searchMatches.length > 0
+                    ? isLight
+                      ? 'text-indigo-700'
+                      : 'text-indigo-300'
+                    : isLight
+                    ? 'text-rose-600'
+                    : 'text-rose-400'
+                }`}
+              >
+                {searchMatches.length > 0
+                  ? `${Math.min(matchCursor + 1, searchMatches.length)} / ${searchMatches.length}`
+                  : '0件'}
+              </span>
+              {searchMatches.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => focusMatchAt(matchCursor - 1)}
+                    title="前の一致へ (Shift+Enter)"
+                    className={`rounded p-0.5 transition ${
+                      isLight
+                        ? 'text-slate-500 hover:bg-slate-200 hover:text-slate-900'
+                        : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    <ChevronUp className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => focusMatchAt(matchCursor + 1)}
+                    title="次の一致へ (Enter)"
+                    className={`rounded p-0.5 transition ${
+                      isLight
+                        ? 'text-slate-500 hover:bg-slate-200 hover:text-slate-900'
+                        : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    <ChevronDown className="h-3 w-3" />
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
           {searchQuery && (
             <button
               type="button"
               onClick={() => setSearchQuery('')}
-              className="absolute right-1.5 text-slate-400 hover:text-slate-200"
+              title="検索をクリア"
+              className="text-slate-400 hover:text-slate-200"
             >
               <X className="h-3 w-3" />
             </button>
           )}
         </div>
+
+        {/* 種別絞り込みセレクト */}
+        <select
+          value={filterKind}
+          onChange={(e) => setFilterKind(e.target.value as EcoNodeKind | '')}
+          title="要素の種別で絞り込み"
+          className={`max-w-[96px] rounded-lg border px-2 py-1 text-xs outline-none ${
+            isLight
+              ? 'border-slate-300 bg-white text-slate-800'
+              : 'border-slate-700 bg-slate-950 text-slate-200'
+          }`}
+        >
+          <option value="">全種別</option>
+          {(
+            ['character', 'organization', 'place', 'concept', 'note'] as Exclude<
+              EcoNodeKind,
+              'group'
+            >[]
+          ).map((k) => (
+            <option key={k} value={k}>
+              {ECO_NODE_KIND_META[k].shortLabel}
+            </option>
+          ))}
+        </select>
 
         {affiliations.length > 0 && (
           <select

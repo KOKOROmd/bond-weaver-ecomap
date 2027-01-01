@@ -12,22 +12,48 @@ import {
   type EdgeTypes,
 } from '@xyflow/react';
 import {
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignEndHorizontal,
+  AlignEndVertical,
+  AlignHorizontalSpaceAround,
+  AlignStartHorizontal,
+  AlignStartVertical,
+  AlignVerticalSpaceAround,
+  ArrowLeftRight,
+  Building2,
   ChevronDown,
   ChevronUp,
+  Copy,
   GripHorizontal,
+  Layers,
   Link2,
+  MapPin,
   Maximize,
+  Minimize2,
   RotateCcw,
   SlidersHorizontal,
+  Sparkles,
+  Star,
+  StickyNote,
+  Trash2,
+  User,
   X,
 } from 'lucide-react';
 import { CharacterCardNode } from '../nodes/CharacterCardNode';
 import { GroupFrameNode } from '../nodes/GroupFrameNode';
 import { RelationEdge, type EdgeRenderMeta } from '../edges/RelationEdge';
-import { useEcoMapStore } from '../../store/useEcoMapStore';
+import { MapLegend } from './MapLegend';
+import { useEcoMapStore, type MultiAlignMode } from '../../store/useEcoMapStore';
 import { ACCENT_COLORS, RELATION_TYPE_META, UI_THEMES } from '../../utils/colors';
 import { getEcoNodeDimensions } from '../../utils/autoLayout';
-import type { AppEcoEdge, AppEcoNode, EntityProfile } from '../../types/ecomap';
+import { matchesEdgeSearch } from '../../utils/search';
+import type {
+  AccentColor,
+  AppEcoEdge,
+  AppEcoNode,
+  EntityProfile,
+} from '../../types/ecomap';
 
 const nodeTypes: NodeTypes = {
   characterCard: CharacterCardNode,
@@ -83,30 +109,90 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
   const onConnect = useEcoMapStore((s) => s.onConnect);
   const onReconnect = useEcoMapStore((s) => s.onReconnect);
   const selectedNodeId = useEcoMapStore((s) => s.selectedNodeId);
+  const selectedEdgeId = useEcoMapStore((s) => s.selectedEdgeId);
   const hoveredNodeId = useEcoMapStore((s) => s.hoveredNodeId);
+  const hoveredEdgeId = useEcoMapStore((s) => s.hoveredEdgeId);
   const focusHighlightEnabled = useEcoMapStore((s) => s.focusHighlightEnabled);
+  const searchQuery = useEcoMapStore((s) => s.searchQuery);
+  const isExporting = useEcoMapStore((s) => s.isExporting);
+  const isCompactZoom = useEcoMapStore((s) => s.isCompactZoom);
   const setSelectedNodeId = useEcoMapStore((s) => s.setSelectedNodeId);
   const setSelectedEdgeId = useEcoMapStore((s) => s.setSelectedEdgeId);
   const setHoveredNodeId = useEcoMapStore((s) => s.setHoveredNodeId);
+  const setViewportCenter = useEcoMapStore((s) => s.setViewportCenter);
+  const setIsCompactZoom = useEcoMapStore((s) => s.setIsCompactZoom);
 
   const connectMode = useEcoMapStore((s) => s.connectMode);
   const connectSourceNodeId = useEcoMapStore((s) => s.connectSourceNodeId);
   const setConnectMode = useEcoMapStore((s) => s.setConnectMode);
+  const startConnectFromNode = useEcoMapStore((s) => s.startConnectFromNode);
   const handleConnectClickOnNode = useEcoMapStore(
     (s) => s.handleConnectClickOnNode
   );
 
   const pendingFocusNodeId = useEcoMapStore((s) => s.pendingFocusNodeId);
   const clearPendingFocus = useEcoMapStore((s) => s.clearPendingFocus);
+  const pendingFocusEdgeId = useEcoMapStore((s) => s.pendingFocusEdgeId);
+  const clearPendingFocusEdge = useEcoMapStore((s) => s.clearPendingFocusEdge);
   const pendingFitView = useEcoMapStore((s) => s.pendingFitView);
   const clearPendingFitView = useEcoMapStore((s) => s.clearPendingFitView);
   const addNodeWithNewEntity = useEcoMapStore((s) => s.addNodeWithNewEntity);
+  const placeEntityOnActiveBoard = useEcoMapStore(
+    (s) => s.placeEntityOnActiveBoard
+  );
+  const setFocusNode = useEcoMapStore((s) => s.setFocusNode);
+  const toggleNodeMinimized = useEcoMapStore((s) => s.toggleNodeMinimized);
+  const duplicateNode = useEcoMapStore((s) => s.duplicateNode);
+  const deleteNode = useEcoMapStore((s) => s.deleteNode);
+  const swapEdgeDirection = useEcoMapStore((s) => s.swapEdgeDirection);
+  const deleteEdge = useEcoMapStore((s) => s.deleteEdge);
+  const alignSelectedNodes = useEcoMapStore((s) => s.alignSelectedNodes);
+  const groupSelectedNodes = useEcoMapStore((s) => s.groupSelectedNodes);
+  const updateMultipleNodesColor = useEcoMapStore(
+    (s) => s.updateMultipleNodesColor
+  );
+  const setMultipleNodesMinimized = useEcoMapStore(
+    (s) => s.setMultipleNodesMinimized
+  );
+  const deleteMultipleNodes = useEcoMapStore((s) => s.deleteMultipleNodes);
   const pushSnapshot = useEcoMapStore((s) => s.pushSnapshot);
   const undo = useEcoMapStore((s) => s.undo);
   const redo = useEcoMapStore((s) => s.redo);
 
   const { setCenter, fitView, screenToFlowPosition } = useReactFlow();
   const prevBoardIdRef = useRef<string>(board.id);
+
+  // 右クリックメニュー状態
+  type ContextMenuState =
+    | { kind: 'pane'; x: number; y: number; flowPos: { x: number; y: number } }
+    | { kind: 'node'; x: number; y: number; nodeId: string; isGroup: boolean }
+    | { kind: 'edge'; x: number; y: number; edgeId: string };
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+
+  // 複数選択されているカードノード一覧
+  const multiSelectedCardNodes = useMemo(
+    () =>
+      board.nodes.filter((n) => n.selected && n.data.kind !== 'group'),
+    [board.nodes]
+  );
+
+  // 現在のビューポート中央のフロー座標をストアへ同期（新規追加を画面内の空き位置に置くため）
+  const syncViewportCenter = useCallback(() => {
+    const container = canvasWrapperRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+    const center = screenToFlowPosition({
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    });
+    setViewportCenter(center);
+  }, [canvasWrapperRef, screenToFlowPosition, setViewportCenter]);
+
+  useEffect(() => {
+    const t = setTimeout(syncViewportCenter, 120);
+    return () => clearTimeout(t);
+  }, [board.id, syncViewportCenter]);
 
   // ドラッグ可能な全体図（MiniMap）の位置＆折りたたみ管理
   const MINIMAP_POS_KEY = 'bondweaver_minimap_pos_v1';
@@ -271,12 +357,27 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
     return ent?.name ?? node.data.title ?? '（無題）';
   }, [board.nodes, connectSourceNodeId, entityMap]);
 
-  // ボード切替・フォーカス指定・整列後のビュー調整
+  // ボード切替・フォーカス指定・エッジ両端フォーカス・整列後のビュー調整
   useEffect(() => {
     const timer = setTimeout(() => {
       if (pendingFitView) {
         fitView({ padding: 0.16, duration: 360 });
         clearPendingFitView();
+        prevBoardIdRef.current = board.id;
+        return;
+      }
+
+      if (pendingFocusEdgeId) {
+        const edge = board.edges.find((e) => e.id === pendingFocusEdgeId);
+        if (edge) {
+          fitView({
+            nodes: [{ id: edge.source }, { id: edge.target }],
+            padding: 0.35,
+            duration: 420,
+            maxZoom: 1.15,
+          });
+        }
+        clearPendingFocusEdge();
         prevBoardIdRef.current = board.id;
         return;
       }
@@ -303,19 +404,31 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
   }, [
     board.id,
     pendingFocusNodeId,
+    pendingFocusEdgeId,
     pendingFitView,
     board.nodes,
+    board.edges,
     setCenter,
     fitView,
     clearPendingFocus,
+    clearPendingFocusEdge,
     clearPendingFitView,
   ]);
 
-  // Ctrl+Z / Ctrl+Y / Escape ショートカット
+  // Ctrl+Z / Ctrl+Y / Escape ショートカット（モーダル表示中は背後の Undo/Redo を止める）
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && connectMode) {
-        setConnectMode(false);
+      if (e.key === 'Escape') {
+        if (contextMenu) {
+          setContextMenu(null);
+          return;
+        }
+        if (connectMode) {
+          setConnectMode(false);
+          return;
+        }
+      }
+      if (document.querySelector('[data-modal-open="true"]')) {
         return;
       }
       const target = e.target as HTMLElement | null;
@@ -339,7 +452,7 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [undo, redo, connectMode, setConnectMode]);
+  }, [undo, redo, connectMode, setConnectMode, contextMenu]);
 
   // アクティブな関係フォーカス基準ノード（ホバー優先、なければ選択中カードノード）
   const activeFocusNodeId = useMemo(() => {
@@ -487,25 +600,36 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
         RELATION_TYPE_META[d?.relationType ?? 'neutral'] ??
         RELATION_TYPE_META.neutral;
       const colorKey = d?.color ?? relMeta.defaultColor;
-      const strokeHex = edge.selected
+      const isSelectedEdge =
+        !isExporting && (Boolean(edge.selected) || edge.id === selectedEdgeId);
+      const searchMatched =
+        !isExporting &&
+        searchQuery.trim() !== '' &&
+        matchesEdgeSearch(edge, searchQuery);
+
+      const strokeHex = isSelectedEdge
         ? palette.selectedEdgeHex
+        : searchMatched
+        ? '#f59e0b'
         : ACCENT_COLORS[colorKey]?.hex ?? palette.defaultEdgeHex;
 
       const isConnectedToFocus =
         activeFocusNodeId !== null &&
         (edge.source === activeFocusNodeId || edge.target === activeFocusNodeId);
 
-      const focusState: EdgeRenderMeta['focusState'] =
-        activeFocusNodeId === null
-          ? 'normal'
-          : isConnectedToFocus
-          ? 'highlighted'
-          : 'dimmed';
+      let focusState: EdgeRenderMeta['focusState'] = 'normal';
+      if (!isExporting) {
+        if (hoveredEdgeId) {
+          focusState = edge.id === hoveredEdgeId ? 'highlighted' : 'dimmed';
+        } else if (activeFocusNodeId !== null) {
+          focusState = isConnectedToFocus ? 'highlighted' : 'dimmed';
+        }
+      }
 
       const strength = d?.strength ?? relMeta.defaultStrength;
       const baseWidth = 1.4 + strength * 0.55;
       const strokeWidth =
-        edge.selected || focusState === 'highlighted'
+        isSelectedEdge || searchMatched || focusState === 'highlighted'
           ? Math.max(3.2, baseWidth + 1.0)
           : baseWidth;
 
@@ -520,15 +644,18 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
         sourceShortName: getShortDisplayName(nodeMap.get(edge.source), entityMap),
         targetShortName: getShortDisplayName(nodeMap.get(edge.target), entityMap),
         focusState,
+        searchMatched,
       };
 
       return {
         ...edge,
+        selected: isSelectedEdge,
         type: 'relation',
         sourceHandle,
         targetHandle,
         reconnectable: true,
-        zIndex: focusState === 'highlighted' || edge.selected ? 12 : 5,
+        zIndex:
+          focusState === 'highlighted' || isSelectedEdge || searchMatched ? 12 : 5,
         animated: Boolean(d?.animated),
         data: {
           ...(d ?? {
@@ -563,14 +690,345 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
         },
       };
     });
-  }, [board.edges, board.nodes, entityMap, palette, activeFocusNodeId]);
+  }, [
+    board.edges,
+    board.nodes,
+    entityMap,
+    palette,
+    activeFocusNodeId,
+    selectedEdgeId,
+    hoveredEdgeId,
+    searchQuery,
+    isExporting,
+  ]);
+
+  const computeMenuCoords = useCallback(
+    (clientX: number, clientY: number) => {
+      const container = canvasWrapperRef.current;
+      if (!container) return { x: 16, y: 16 };
+      const rect = container.getBoundingClientRect();
+      const menuW = 200;
+      const menuH = 260;
+      const rawX = clientX - rect.left;
+      const rawY = clientY - rect.top;
+      return {
+        x: Math.max(8, Math.min(rawX, Math.max(8, rect.width - menuW - 8))),
+        y: Math.max(8, Math.min(rawY, Math.max(8, rect.height - menuH - 8))),
+      };
+    },
+    [canvasWrapperRef]
+  );
+
+  const handleDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (e.dataTransfer.types.includes('application/bondweaver-entity-id')) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    }
+  }, []);
+
+  const handleDrop = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      const entityId = e.dataTransfer.getData('application/bondweaver-entity-id');
+      if (!entityId) return;
+      e.preventDefault();
+      const pos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+      placeEntityOnActiveBoard(entityId, {
+        x: Math.round(pos.x - 135),
+        y: Math.round(pos.y - 70),
+      });
+    },
+    [screenToFlowPosition, placeEntityOnActiveBoard]
+  );
+
+  const multiIds = useMemo(
+    () => multiSelectedCardNodes.map((n) => n.id),
+    [multiSelectedCardNodes]
+  );
+  const allMultiMinimized =
+    multiSelectedCardNodes.length > 0 &&
+    multiSelectedCardNodes.every((n) => Boolean(n.data.minimized));
 
   return (
     <div
       ref={canvasWrapperRef}
+      onDragOver={handleDragOver}
+      onDrop={handleDrop}
       style={{ backgroundColor: palette.canvasBgHex }}
       className="relative h-full w-full flex-1 transition-colors duration-200"
     >
+      {/* 折りたたみ可能な凡例（使用中の関係種別・記号のみ表示） */}
+      {!isExporting && <MapLegend edges={board.edges} />}
+
+      {/* 複数選択時のフローティング整列・一括操作バー */}
+      {!isExporting && multiSelectedCardNodes.length >= 2 && !connectMode && (
+        <div
+          className={`pointer-events-auto absolute left-1/2 top-3 z-30 -translate-x-1/2 flex flex-wrap items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] shadow-2xl ${
+            palette.isLight
+              ? 'border-slate-300 bg-white/95 text-slate-800'
+              : 'border-slate-700 bg-slate-900/95 text-slate-100'
+          }`}
+        >
+          <span className="px-1.5 font-bold text-indigo-500">
+            {multiSelectedCardNodes.length}件選択中
+          </span>
+          <div className="h-4 w-px bg-slate-500/30" />
+          {(
+            [
+              { mode: 'left' as MultiAlignMode, title: '左揃え', icon: AlignStartVertical },
+              { mode: 'centerX' as MultiAlignMode, title: '左右中央揃え', icon: AlignCenterVertical },
+              { mode: 'right' as MultiAlignMode, title: '右揃え', icon: AlignEndVertical },
+              { mode: 'top' as MultiAlignMode, title: '上揃え', icon: AlignStartHorizontal },
+              { mode: 'centerY' as MultiAlignMode, title: '上下中央揃え', icon: AlignCenterHorizontal },
+              { mode: 'bottom' as MultiAlignMode, title: '下揃え', icon: AlignEndHorizontal },
+              { mode: 'distributeH' as MultiAlignMode, title: '横に等間隔配置', icon: AlignHorizontalSpaceAround },
+              { mode: 'distributeV' as MultiAlignMode, title: '縦に等間隔配置', icon: AlignVerticalSpaceAround },
+            ] as const
+          ).map((btn) => {
+            const Icon = btn.icon;
+            return (
+              <button
+                key={btn.mode}
+                type="button"
+                title={btn.title}
+                onClick={() => alignSelectedNodes(multiIds, btn.mode)}
+                className={`rounded p-1 transition ${
+                  palette.isLight
+                    ? 'hover:bg-indigo-100 hover:text-indigo-700'
+                    : 'hover:bg-slate-800 hover:text-indigo-300'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+              </button>
+            );
+          })}
+          <div className="h-4 w-px bg-slate-500/30" />
+          <button
+            type="button"
+            title="選択ノードを新しいグループ枠で囲む"
+            onClick={() => groupSelectedNodes(multiIds)}
+            className={`inline-flex items-center gap-1 rounded px-1.5 py-1 font-semibold transition ${
+              palette.isLight
+                ? 'hover:bg-sky-100 text-sky-700'
+                : 'hover:bg-sky-500/20 text-sky-300'
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5" />
+            <span>枠で囲む</span>
+          </button>
+          <button
+            type="button"
+            title={allMultiMinimized ? '選択ノードを展開' : '選択ノードを最小化'}
+            onClick={() => setMultipleNodesMinimized(multiIds, !allMultiMinimized)}
+            className={`inline-flex items-center gap-1 rounded px-1.5 py-1 font-medium transition ${
+              palette.isLight ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+            }`}
+          >
+            <Minimize2 className="h-3.5 w-3.5" />
+            <span>{allMultiMinimized ? '展開' : '最小化'}</span>
+          </button>
+          <div className="flex items-center gap-1 px-1">
+            {(Object.keys(ACCENT_COLORS) as AccentColor[]).map((c) => (
+              <button
+                key={c}
+                type="button"
+                title={`選択ノードの色を${ACCENT_COLORS[c].label}に変更`}
+                onClick={() => updateMultipleNodesColor(multiIds, c)}
+                style={{ backgroundColor: ACCENT_COLORS[c].hex }}
+                className="h-3.5 w-3.5 rounded-full opacity-80 hover:opacity-100 hover:scale-115 transition"
+              />
+            ))}
+          </div>
+          <div className="h-4 w-px bg-slate-500/30" />
+          <button
+            type="button"
+            title="選択ノードをこのマップから削除"
+            onClick={() => deleteMultipleNodes(multiIds)}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-1 font-semibold text-rose-500 hover:bg-rose-500/15 transition"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>削除</span>
+          </button>
+        </div>
+      )}
+
+      {/* 右クリックコンテキストメニュー */}
+      {contextMenu && (
+        <>
+          <div
+            className="fixed inset-0 z-40"
+            onClick={() => setContextMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setContextMenu(null);
+            }}
+          />
+          <div
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            className={`absolute z-50 w-48 rounded-xl border p-1.5 text-xs shadow-2xl space-y-0.5 ${
+              palette.isLight
+                ? 'border-slate-200 bg-white text-slate-800'
+                : 'border-slate-700 bg-slate-900 text-slate-100'
+            }`}
+          >
+            {contextMenu.kind === 'pane' && (
+              <>
+                <div className="px-2 py-1 text-[10px] font-bold text-slate-400">
+                  この位置に追加
+                </div>
+                {(
+                  [
+                    { kind: 'character' as const, label: '人物を追加', icon: User },
+                    { kind: 'organization' as const, label: '組織を追加', icon: Building2 },
+                    { kind: 'place' as const, label: '場所を追加', icon: MapPin },
+                    { kind: 'concept' as const, label: '出来事を追加', icon: Sparkles },
+                    { kind: 'note' as const, label: 'メモを追加', icon: StickyNote },
+                    { kind: 'group' as const, label: 'グループ枠を追加', icon: Layers },
+                  ] as const
+                ).map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.kind}
+                      type="button"
+                      onClick={() => {
+                        addNodeWithNewEntity(item.kind, {
+                          x: Math.round(contextMenu.flowPos.x - 135),
+                          y: Math.round(contextMenu.flowPos.y - 70),
+                        });
+                        setContextMenu(null);
+                      }}
+                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                        palette.isLight
+                          ? 'hover:bg-slate-100'
+                          : 'hover:bg-slate-800'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5 text-indigo-500" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+                <div className="my-1 border-t border-slate-500/20" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    fitView({ padding: 0.16, duration: 360 });
+                    setContextMenu(null);
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                    palette.isLight ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                  }`}
+                >
+                  <Maximize className="h-3.5 w-3.5 text-emerald-500" />
+                  <span>マップ全体を表示</span>
+                </button>
+              </>
+            )}
+
+            {contextMenu.kind === 'node' && (
+              <>
+                {!contextMenu.isGroup && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        startConnectFromNode(contextMenu.nodeId);
+                        setContextMenu(null);
+                      }}
+                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                        palette.isLight ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                      }`}
+                    >
+                      <Link2 className="h-3.5 w-3.5 text-emerald-500" />
+                      <span>関係を結ぶ / 切り離す</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFocusNode(contextMenu.nodeId, true);
+                        setContextMenu(null);
+                      }}
+                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                        palette.isLight ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                      }`}
+                    >
+                      <Star className="h-3.5 w-3.5 text-amber-500" />
+                      <span>中心人物にして放射整列</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        toggleNodeMinimized(contextMenu.nodeId);
+                        setContextMenu(null);
+                      }}
+                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                        palette.isLight ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                      }`}
+                    >
+                      <Minimize2 className="h-3.5 w-3.5 text-sky-500" />
+                      <span>最小表示を切り替え</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    duplicateNode(contextMenu.nodeId);
+                    setContextMenu(null);
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                    palette.isLight ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                  }`}
+                >
+                  <Copy className="h-3.5 w-3.5 text-slate-400" />
+                  <span>複製する</span>
+                </button>
+                <div className="my-1 border-t border-slate-500/20" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    deleteNode(contextMenu.nodeId);
+                    setContextMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-500 hover:bg-rose-500/15 transition"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>このマップから削除</span>
+                </button>
+              </>
+            )}
+
+            {contextMenu.kind === 'edge' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    swapEdgeDirection(contextMenu.edgeId);
+                    setContextMenu(null);
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                    palette.isLight ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                  }`}
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5 text-indigo-500" />
+                  <span>起点と相手を反転</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    deleteEdge(contextMenu.edgeId);
+                    setContextMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-500 hover:bg-rose-500/15 transition"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>この関係線を削除</span>
+                </button>
+              </>
+            )}
+          </div>
+        </>
+      )}
       {/* クリック接続モードバナー */}
       {connectMode && (
         <div className="pointer-events-auto absolute left-1/2 top-3 z-30 -translate-x-1/2 flex items-center gap-3 rounded-full border border-emerald-400/60 bg-emerald-950/95 px-4 py-1.5 text-xs text-emerald-100 shadow-xl">
@@ -622,17 +1080,62 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
           }
         }}
         onNodeClick={(_e, node) => {
+          setContextMenu(null);
           if (connectMode && node.data.kind !== 'group') {
             handleConnectClickOnNode(node.id);
             return;
           }
           setSelectedNodeId(node.id);
         }}
-        onEdgeClick={(_e, edge) => setSelectedEdgeId(edge.id)}
+        onEdgeClick={(_e, edge) => {
+          setContextMenu(null);
+          setSelectedEdgeId(edge.id);
+        }}
         onPaneClick={() => {
+          setContextMenu(null);
           setSelectedNodeId(null);
           setSelectedEdgeId(null);
           setHoveredNodeId(null);
+        }}
+        onMove={(_e, vp) => {
+          const compact = vp.zoom < 0.55;
+          if (compact !== isCompactZoom) {
+            setIsCompactZoom(compact);
+          }
+        }}
+        onMoveEnd={(_e, vp) => {
+          const compact = vp.zoom < 0.55;
+          if (compact !== isCompactZoom) {
+            setIsCompactZoom(compact);
+          }
+          syncViewportCenter();
+        }}
+        onPaneContextMenu={(e) => {
+          e.preventDefault();
+          const coords = computeMenuCoords(e.clientX, e.clientY);
+          const flowPos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+          setContextMenu({ kind: 'pane', ...coords, flowPos });
+        }}
+        onNodeContextMenu={(e, node) => {
+          e.preventDefault();
+          setSelectedNodeId(node.id);
+          const coords = computeMenuCoords(e.clientX, e.clientY);
+          setContextMenu({
+            kind: 'node',
+            ...coords,
+            nodeId: node.id,
+            isGroup: node.data.kind === 'group',
+          });
+        }}
+        onEdgeContextMenu={(e, edge) => {
+          e.preventDefault();
+          setSelectedEdgeId(edge.id);
+          const coords = computeMenuCoords(e.clientX, e.clientY);
+          setContextMenu({
+            kind: 'edge',
+            ...coords,
+            edgeId: edge.id,
+          });
         }}
         onDoubleClick={(e) => {
           const target = e.target as HTMLElement;

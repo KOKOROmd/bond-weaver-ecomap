@@ -42,9 +42,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [mdScope, setMdScope] = useState<'active' | 'all'>('all');
   const [includeMermaid, setIncludeMermaid] = useState(true);
   const [includeCharacterSheet, setIncludeCharacterSheet] = useState(true);
+  const [includeLegend, setIncludeLegend] = useState(true);
   const [copied, setCopied] = useState(false);
   const [exportingImg, setExportingImg] = useState<'png' | 'svg' | null>(null);
   const [imgError, setImgError] = useState<string | null>(null);
+  const setIsExporting = useEcoMapStore((s) => s.setIsExporting);
 
   const markdownPreview = useMemo(
     () =>
@@ -70,19 +72,30 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     if (!canvasWrapperRef.current) return;
     setImgError(null);
     setExportingImg(format);
+    setIsExporting(true);
     try {
+      // 選択枠・薄表示・ホバー表示を解除した状態がDOMに反映されるまで2フレーム待機
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      );
       await exportBoardAsImage(
         canvasWrapperRef.current,
         board.nodes,
         `${safeFilename(project.name)}_${safeFilename(board.name)}`,
         format,
-        UI_THEMES[uiTheme].canvasBgHex
+        UI_THEMES[uiTheme].canvasBgHex,
+        {
+          edges: board.edges,
+          includeLegend,
+          isLight,
+        }
       );
     } catch (e) {
       setImgError(
         e instanceof Error ? e.message : '画像の書き出しに失敗しました。'
       );
     } finally {
+      setIsExporting(false);
       setExportingImg(null);
     }
   };
@@ -97,7 +110,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+    <div
+      data-modal-open="true"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+    >
       <div
         className={`flex max-h-[90vh] w-full max-w-3xl flex-col rounded-2xl border shadow-2xl ${palette.modalBgClass}`}
       >
@@ -134,8 +150,16 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 <span>現在のマップを画像で保存</span>
               </div>
               <p className="text-[11px] text-slate-400">
-                「{board.name}」全体を自動余白計算して高解像度出力します。
+                「{board.name}」全体を自動余白計算して高解像度出力します（書き出し中は選択枠や薄表示を自動解除します）。
               </p>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px]">
+                <input
+                  type="checkbox"
+                  checked={includeLegend}
+                  onChange={(e) => setIncludeLegend(e.target.checked)}
+                />
+                <span>使用中の関係・記号の凡例を画像に含める</span>
+              </label>
               {imgError && (
                 <div className="text-[11px] text-rose-500">{imgError}</div>
               )}

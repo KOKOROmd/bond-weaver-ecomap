@@ -19,6 +19,7 @@ export interface EdgeRenderMeta {
   sourceShortName?: string;
   targetShortName?: string;
   focusState?: 'normal' | 'highlighted' | 'dimmed';
+  searchMatched?: boolean;
 }
 
 /**
@@ -35,6 +36,68 @@ function applySideOffset(
     return [x + offset, y];
   }
   return [x, y + offset];
+}
+
+/**
+ * @xyflow/react の getBezierPath と同じ制御点計算を行い、三次ベジェ曲線上の点と接線角度を求める
+ */
+function calculateControlOffset(distance: number, curvature: number): number {
+  if (distance >= 0) return 0.5 * distance;
+  return curvature * 25 * Math.sqrt(-distance);
+}
+
+function getBezierControlPoint(
+  pos: Position,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  c: number
+): [number, number] {
+  switch (pos) {
+    case Position.Left:
+      return [x1 - calculateControlOffset(x1 - x2, c), y1];
+    case Position.Right:
+      return [x1 + calculateControlOffset(x2 - x1, c), y1];
+    case Position.Top:
+      return [x1, y1 - calculateControlOffset(y1 - y2, c)];
+    case Position.Bottom:
+      return [x1, y1 + calculateControlOffset(y2 - y1, c)];
+  }
+}
+
+function evaluateCubicBezier(
+  p0x: number,
+  p0y: number,
+  p1x: number,
+  p1y: number,
+  p2x: number,
+  p2y: number,
+  p3x: number,
+  p3y: number,
+  t: number,
+  reverse = false
+): { x: number; y: number; angleDeg: number } {
+  const mt = 1 - t;
+  const mt2 = mt * mt;
+  const t2 = t * t;
+
+  const x =
+    mt2 * mt * p0x + 3 * mt2 * t * p1x + 3 * mt * t2 * p2x + t2 * t * p3x;
+  const y =
+    mt2 * mt * p0y + 3 * mt2 * t * p1y + 3 * mt * t2 * p2y + t2 * t * p3y;
+
+  let dx =
+    3 * mt2 * (p1x - p0x) + 6 * mt * t * (p2x - p1x) + 3 * t2 * (p3x - p2x);
+  let dy =
+    3 * mt2 * (p1y - p0y) + 6 * mt * t * (p2y - p1y) + 3 * t2 * (p3y - p2y);
+
+  if (reverse) {
+    dx = -dx;
+    dy = -dy;
+  }
+  const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+  return { x, y, angleDeg };
 }
 
 /**
@@ -90,9 +153,9 @@ function buildZigzagPath(
 }
 
 /**
- * 線の途中に描画する小さな方向矢印（▶）の座標と角度を算出する
+ * 直線上の位置と角度を算出する
  */
-function computeInlineArrow(
+function computeLinearPoint(
   sx: number,
   sy: number,
   tx: number,
@@ -127,15 +190,27 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
   const [hovered, setHovered] = useState(false);
   const deleteEdge = useEcoMapStore((s) => s.deleteEdge);
   const setSelectedEdgeId = useEcoMapStore((s) => s.setSelectedEdgeId);
+  const setHoveredEdgeId = useEcoMapStore((s) => s.setHoveredEdgeId);
+  const isExporting = useEcoMapStore((s) => s.isExporting);
+  const isCompactZoomStore = useEcoMapStore((s) => s.isCompactZoom);
   const uiTheme = useEcoMapStore((s) => s.uiTheme);
   const palette = UI_THEMES[uiTheme];
+  const isCompactZoom = !isExporting && isCompactZoomStore;
 
   const meta = (data as (typeof data & { __renderMeta?: EdgeRenderMeta }) | undefined)
     ?.__renderMeta;
   const focusState = meta?.focusState ?? 'normal';
-  const isDimmed = focusState === 'dimmed' && !selected && !hovered;
+  const isSearchMatched = Boolean(meta?.searchMatched);
+  const effectiveSelected = Boolean(selected) && !isExporting;
+  const effectiveHovered = hovered && !isExporting;
+  const isDimmed =
+    !isExporting &&
+    !isSearchMatched &&
+    focusState === 'dimmed' &&
+    !effectiveSelected &&
+    !effectiveHovered;
 
-  // 案1：辺に沿った接続点の自動分散オフセットを適用
+  // 辺に沿った接続点の自動分散オフセットを適用
   const [adjSourceX, adjSourceY] = applySideOffset(
     sourceX,
     sourceY,
@@ -155,6 +230,7 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
   const curveStyle = data?.curveStyle ?? 'bezier';
   const isZigzag = Boolean(data?.zigzag);
   const isParallelMulti = genogramStyle === 'close' || genogramStyle === 'fused';
+  const curvature = 0.24;
 
   let edgePath: string;
   let labelX: number;
@@ -194,9 +270,55 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
       targetX: adjTargetX,
       targetY: adjTargetY,
       targetPosition,
-      curvature: 0.24,
+      curvature,
     });
   }
+
+  // 曲線（bezier）用の制御点（矢印・ジェノグラム記号を曲線上に正確に配置するため）
+  const isBezier = !isZigzag && !isParallelMulti && curveStyle === 'bezier';
+  const [c1x, c1y] = isBezier
+    ? getBezierControlPoint(
+        sourcePosition,
+        adjSourceX,
+        adjSourceY,
+        adjTargetX,
+        adjTargetY,
+        curvature
+      )
+    : [adjSourceX, adjSourceY];
+  const [c2x, c2y] = isBezier
+    ? getBezierControlPoint(
+        targetPosition,
+        adjTargetX,
+        adjTargetY,
+        adjSourceX,
+        adjSourceY,
+        curvature
+      )
+    : [adjTargetX, adjTargetY];
+
+  const samplePoint = (t: number, reverse = false) =>
+    isBezier
+      ? evaluateCubicBezier(
+          adjSourceX,
+          adjSourceY,
+          c1x,
+          c1y,
+          c2x,
+          c2y,
+          adjTargetX,
+          adjTargetY,
+          t,
+          reverse
+        )
+      : computeLinearPoint(
+          adjSourceX,
+          adjSourceY,
+          adjTargetX,
+          adjTargetY,
+          t,
+          reverse
+        );
 
   const label = data?.label?.trim() ?? '';
   const reverseLabel = data?.reverseLabel?.trim() ?? '';
@@ -205,7 +327,9 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
   const isUnidirectional = direction === 'unidirectional';
   const isBidirectional = direction === 'bidirectional';
   const hasLabel = Boolean(label || (isAsymmetric && reverseLabel));
-  const showControls = hovered || selected;
+  const showControls = !isExporting && (effectiveHovered || effectiveSelected);
+  const showLabelNow =
+    hasLabel && (!isCompactZoom || effectiveHovered || effectiveSelected || isSearchMatched);
 
   const accentHex =
     ACCENT_COLORS[data?.color ?? relMeta.defaultColor]?.hex ??
@@ -213,10 +337,14 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
   const strokeColor =
     typeof style?.stroke === 'string' ? style.stroke : accentHex;
 
-  // 案2：線途中の方向矢印（線の長さが十分ある場合のみ描画）
+  // 線途中の方向矢印（線の長さが十分ある場合のみ描画）
   const edgeLen = Math.hypot(adjTargetX - adjSourceX, adjTargetY - adjSourceY);
   const showInlineArrows =
-    edgeLen > 120 && direction !== 'undirected' && !isZigzag && !isParallelMulti;
+    edgeLen > 120 &&
+    direction !== 'undirected' &&
+    !isZigzag &&
+    !isParallelMulti &&
+    curveStyle !== 'smoothstep';
 
   // ジェノグラム用の平行線（親密=二重線 / 癒着=三重線）と中央記号（別居/ / 離婚// / 断絶||）の座標計算
   const edgeDx = adjTargetX - adjSourceX;
@@ -225,11 +353,11 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
   const unitY = edgeLen > 0.5 ? edgeDy / edgeLen : 0;
   const normX = -unitY;
   const normY = unitX;
-  const edgeAngleDeg = (Math.atan2(edgeDy, edgeDx) * 180) / Math.PI;
+
   // ラベルがある場合はラベルに隠れない位置（t=0.33）にジェノグラム記号を配置
   const markerT = hasLabel && edgeLen > 140 ? 0.33 : 0.5;
-  const markerX = adjSourceX + edgeDx * markerT;
-  const markerY = adjSourceY + edgeDy * markerT;
+  const markerPt = samplePoint(markerT, false);
+
   const parallelOffsets =
     genogramStyle === 'close'
       ? [-3.4, 3.4]
@@ -240,35 +368,31 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
     typeof style?.strokeWidth === 'number' ? style.strokeWidth : 2;
 
   const forwardArrow = showInlineArrows
-    ? computeInlineArrow(
-        adjSourceX,
-        adjSourceY,
-        adjTargetX,
-        adjTargetY,
-        isUnidirectional ? 0.72 : 0.74,
-        false
-      )
+    ? samplePoint(isUnidirectional ? 0.72 : 0.74, false)
     : null;
   const backwardArrow =
     showInlineArrows && (isBidirectional || isAsymmetric)
-      ? computeInlineArrow(
-          adjSourceX,
-          adjSourceY,
-          adjTargetX,
-          adjTargetY,
-          0.26,
-          true
-        )
+      ? samplePoint(0.26, true)
       : null;
 
   const srcShort = meta?.sourceShortName || '';
   const tgtShort = meta?.targetShortName || '';
 
+  const handleEnter = () => {
+    setHovered(true);
+    setHoveredEdgeId(id);
+  };
+
+  const handleLeave = () => {
+    setHovered(false);
+    setHoveredEdgeId(null);
+  };
+
   return (
     <>
       <g
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
+        onMouseEnter={handleEnter}
+        onMouseLeave={handleLeave}
         style={{
           opacity: isDimmed ? 0.14 : 1,
           transition: 'opacity 160ms ease',
@@ -312,7 +436,7 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
           genogramStyle === 'divorce' ||
           genogramStyle === 'cutoff') && (
           <g
-            transform={`translate(${markerX.toFixed(1)}, ${markerY.toFixed(1)}) rotate(${edgeAngleDeg.toFixed(1)})`}
+            transform={`translate(${markerPt.x.toFixed(1)}, ${markerPt.y.toFixed(1)}) rotate(${markerPt.angleDeg.toFixed(1)})`}
             className="pointer-events-none"
           >
             {genogramStyle === 'separation' && (
@@ -409,7 +533,7 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
         )}
       </g>
 
-      {(hasLabel || showControls) && (
+      {(showLabelNow || showControls) && (
         <EdgeLabelRenderer>
           <div
             style={{
@@ -419,17 +543,17 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
               opacity: isDimmed ? 0.12 : 1,
               transition: 'opacity 160ms ease',
               zIndex:
-                hovered || selected
+                effectiveHovered || effectiveSelected
                   ? 35
-                  : focusState === 'highlighted'
+                  : isSearchMatched || focusState === 'highlighted'
                   ? 14
                   : 8,
             }}
-            onMouseEnter={() => setHovered(true)}
-            onMouseLeave={() => setHovered(false)}
-            className="nodrag nopan flex items-center gap-1"
+            onMouseEnter={handleEnter}
+            onMouseLeave={handleLeave}
+            className="nodrag nopan relative flex items-center justify-center"
           >
-            {hasLabel && (
+            {showLabelNow && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -438,15 +562,19 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
                 }}
                 style={{
                   backgroundColor: palette.edgeLabelBgHex,
-                  borderColor: selected
+                  borderColor: effectiveSelected
                     ? '#6366f1'
-                    : focusState === 'highlighted'
-                    ? accentHex
+                    : isSearchMatched
+                    ? '#f59e0b'
                     : accentHex,
                   color: palette.edgeLabelTextHex,
                 }}
                 className={`rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold shadow-sm transition hover:scale-103 text-left leading-tight ${
-                  focusState === 'highlighted' ? 'ring-2 ring-indigo-400/50 shadow-md' : ''
+                  isSearchMatched
+                    ? 'ring-2 ring-amber-400 shadow-md'
+                    : focusState === 'highlighted' && !isExporting
+                    ? 'ring-2 ring-indigo-400/50 shadow-md'
+                    : ''
                 }`}
               >
                 {isAsymmetric && reverseLabel ? (
@@ -492,6 +620,7 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
               </button>
             )}
 
+            {/* ホバー・選択時の削除ボタン：ラベルがあるときは上に浮かせてラベルが横にずれないようにする */}
             {showControls && !isDimmed && (
               <button
                 type="button"
@@ -500,7 +629,11 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
                   deleteEdge(id);
                 }}
                 title="この関係線を切り離す"
-                className="inline-flex items-center gap-0.5 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white shadow-md hover:bg-rose-500 transition cursor-pointer"
+                className={`${
+                  showLabelNow
+                    ? 'absolute -top-6 left-1/2 -translate-x-1/2'
+                    : ''
+                } inline-flex items-center gap-0.5 whitespace-nowrap rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white shadow-md hover:bg-rose-500 transition cursor-pointer`}
               >
                 <Unlink className="h-3 w-3" />
                 <span>削除</span>

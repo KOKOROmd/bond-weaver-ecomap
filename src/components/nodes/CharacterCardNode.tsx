@@ -26,6 +26,7 @@ import {
   UI_THEMES,
 } from '../../utils/colors';
 import { useEcoMapStore } from '../../store/useEcoMapStore';
+import { matchesNodeSearch } from '../../utils/search';
 
 /**
  * ジェノグラム標準の人物記号（□男性 / ○女性 / ◇その他 / ?不明、本人二重枠、故人✕）
@@ -187,7 +188,11 @@ export const CharacterCardNode = memo(
 
     const selectedNodeId = useEcoMapStore((s) => s.selectedNodeId);
     const hoveredNodeId = useEcoMapStore((s) => s.hoveredNodeId);
+    const hoveredEdgeId = useEcoMapStore((s) => s.hoveredEdgeId);
     const focusHighlightEnabled = useEcoMapStore((s) => s.focusHighlightEnabled);
+    const isExporting = useEcoMapStore((s) => s.isExporting);
+    const isCompactZoomStore = useEcoMapStore((s) => s.isCompactZoom);
+    const isCompactZoom = !isExporting && isCompactZoomStore;
 
     const addConnectedCharacter = useEcoMapStore((s) => s.addConnectedCharacter);
     const setActiveBoard = useEcoMapStore((s) => s.setActiveBoard);
@@ -228,34 +233,15 @@ export const CharacterCardNode = memo(
       filterAffiliation.trim() !== '' ||
       filterKind !== '';
 
-    let matchesFilter = true;
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const customText = Object.values(entity?.customValues ?? {})
-        .map(String)
-        .join(' ')
-        .toLowerCase();
-      const haystack = [
-        displayName,
-        entity?.ruby ?? '',
-        entity?.role ?? '',
-        entity?.affiliation ?? '',
-        entity?.tagline ?? '',
-        entity?.bio ?? '',
-        (entity?.tags ?? []).join(' '),
-        data.statusNote ?? '',
-        customText,
-      ]
-        .join(' ')
-        .toLowerCase();
-      if (!haystack.includes(q)) matchesFilter = false;
-    }
-    if (filterAffiliation && (entity?.affiliation ?? '') !== filterAffiliation) {
-      matchesFilter = false;
-    }
-    if (filterKind && effectiveKind !== filterKind) {
-      matchesFilter = false;
-    }
+    const matchesFilter = hasActiveFilter
+      ? matchesNodeSearch(
+          { id, data, position: { x: 0, y: 0 } } as AppEcoNode,
+          entity,
+          searchQuery,
+          filterAffiliation,
+          filterKind
+        )
+      : true;
 
     const visibleCustomFields = project.customFields.filter((cf) => {
       if (!cf.showOnCard) return false;
@@ -263,9 +249,21 @@ export const CharacterCardNode = memo(
       return val !== undefined && val !== '' && val !== false;
     });
 
-    // 案3：選択・ホバー時の関係フォーカス判定
+    // ホバー中のエッジの両端ノードかどうか
+    const isHoveredEdgeEndpoint = useMemo(() => {
+      if (!hoveredEdgeId || isExporting) return false;
+      const edge = board.edges.find((e) => e.id === hoveredEdgeId);
+      if (!edge) return false;
+      return edge.source === id || edge.target === id;
+    }, [hoveredEdgeId, isExporting, board.edges, id]);
+
+    // 選択・ホバー時の関係フォーカス判定（検索一致カードは常に通常の濃さを維持）
     const focusDimmed = useMemo(() => {
-      if (!focusHighlightEnabled || connectMode) return false;
+      if (isExporting || !focusHighlightEnabled || connectMode) return false;
+      if (hasActiveFilter && matchesFilter) return false;
+      if (hoveredEdgeId) {
+        return !isHoveredEdgeEndpoint;
+      }
       const focusId = hoveredNodeId ?? selectedNodeId;
       if (!focusId || focusId === id) return false;
       const focusNode = board.nodes.find((n) => n.id === focusId);
@@ -276,10 +274,24 @@ export const CharacterCardNode = memo(
           (e.target === focusId && e.source === id)
       );
       return !isDirectlyConnected;
-    }, [focusHighlightEnabled, connectMode, hoveredNodeId, selectedNodeId, id, board.nodes, board.edges]);
+    }, [
+      isExporting,
+      focusHighlightEnabled,
+      connectMode,
+      hasActiveFilter,
+      matchesFilter,
+      hoveredEdgeId,
+      isHoveredEdgeEndpoint,
+      hoveredNodeId,
+      selectedNodeId,
+      id,
+      board.nodes,
+      board.edges,
+    ]);
 
-    const dimmed = (hasActiveFilter && !matchesFilter) || focusDimmed;
-    const highlighted = hasActiveFilter && matchesFilter;
+    const effectiveSelected = Boolean(selected) && !isExporting;
+    const dimmed = !isExporting && ((hasActiveFilter && !matchesFilter) || focusDimmed);
+    const highlighted = !isExporting && hasActiveFilter && matchesFilter;
     const isMinimized = Boolean(data.minimized);
 
     const cardBg = isLight ? theme.lightBg : theme.bg;
@@ -309,6 +321,62 @@ export const CharacterCardNode = memo(
         ? GENOGRAM_GENERATION_OPTIONS.find((o) => o.value === entity.generation)
         : undefined;
 
+    // 縮小時の簡略表示（LOD: zoom < 0.55）
+    if (isCompactZoom) {
+      return (
+        <div
+          className={`group relative w-[240px] rounded-2xl border-2 px-3 py-3 transition-all duration-150 ${cardBg} ${cardBorder} ${
+            effectiveSelected
+              ? 'ring-3 ring-indigo-500 shadow-[0_8px_28px_rgba(99,102,241,0.35)]'
+              : isHoveredEdgeEndpoint
+              ? 'ring-3 ring-sky-400 shadow-[0_0_24px_rgba(56,189,248,0.45)]'
+              : highlighted
+              ? 'ring-3 ring-amber-400 shadow-[0_0_24px_rgba(245,158,11,0.4)]'
+              : data.isFocus
+              ? 'ring-2 ring-amber-400/90'
+              : isLight
+              ? 'shadow-md'
+              : 'shadow-lg shadow-black/50'
+          } ${dimmed ? 'opacity-25' : 'opacity-100'}`}
+        >
+          <Handle type="source" position={Position.Top} id="top" className={handleCommonClass} />
+          <Handle type="source" position={Position.Right} id="right" className={handleCommonClass} />
+          <Handle type="source" position={Position.Bottom} id="bottom" className={handleCommonClass} />
+          <Handle type="source" position={Position.Left} id="left" className={handleCommonClass} />
+          <div className="flex items-center gap-3">
+            <div
+              style={{ borderColor: theme.hex }}
+              className={`flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full border-3 text-2xl font-bold shadow ${badgeBg} ${badgeText}`}
+            >
+              {entity?.avatarDataUrl ? (
+                <img
+                  src={entity.avatarDataUrl}
+                  alt={displayName}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                entity?.avatarEmoji || initialChar
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div
+                className={`line-clamp-2 text-[17px] font-extrabold leading-snug ${
+                  isLight ? 'text-slate-900' : 'text-white'
+                }`}
+              >
+                {displayName}
+              </div>
+              {entity?.affiliation && (
+                <div className={`mt-0.5 truncate text-xs font-semibold ${badgeText}`}>
+                  {entity.affiliation}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div
         className={`group relative ${
@@ -320,8 +388,10 @@ export const CharacterCardNode = memo(
             ? 'ring-2 ring-rose-400/80 hover:ring-rose-500 cursor-pointer'
             : connectMode && connectSourceNodeId
             ? 'hover:ring-3 hover:ring-emerald-400 cursor-pointer'
-            : selected
+            : effectiveSelected
             ? 'ring-2 ring-indigo-500 shadow-[0_8px_28px_rgba(99,102,241,0.3)]'
+            : isHoveredEdgeEndpoint
+            ? 'ring-2 ring-sky-400 shadow-[0_0_22px_rgba(56,189,248,0.4)]'
             : data.isFocus
             ? 'ring-2 ring-amber-400/90 shadow-[0_6px_26px_rgba(245,158,11,0.28)]'
             : highlighted
@@ -388,16 +458,24 @@ export const CharacterCardNode = memo(
             {data.isFocus && (
               <span
                 title="このエコマップの中心人物（ジェノグラム本人）"
-                className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 px-1.5 py-0.2 text-[9.5px] font-bold text-amber-400"
+                className={`inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.2 text-[9.5px] font-bold ${
+                  isLight
+                    ? 'bg-amber-100 border-amber-300 text-amber-800'
+                    : 'bg-amber-500/20 border-amber-400/40 text-amber-400'
+                }`}
               >
-                <Star className="h-2.5 w-2.5 fill-amber-400" />
+                <Star className="h-2.5 w-2.5 fill-amber-500 text-amber-500" />
                 中心
               </span>
             )}
             {entity?.isDeceased && (
               <span
                 title="故人"
-                className="inline-flex items-center rounded-full bg-rose-500/15 border border-rose-400/40 px-1.5 py-0.2 text-[9.5px] font-bold text-rose-400"
+                className={`inline-flex items-center rounded-full border px-1.5 py-0.2 text-[9.5px] font-bold ${
+                  isLight
+                    ? 'bg-rose-100 border-rose-300 text-rose-700'
+                    : 'bg-rose-500/15 border-rose-400/40 text-rose-400'
+                }`}
               >
                 故人
               </span>
@@ -740,12 +818,13 @@ export const CharacterCardNode = memo(
             </div>
 
             {/* ホバー・選択時クイックバー：関連人物をワンクリック追加 */}
+            {!isExporting && (
             <div
               className={`nodrag flex items-center justify-end gap-1 border-t px-2 py-1 rounded-b-xl transition-opacity ${
                 isLight
                   ? 'border-slate-200/80 bg-slate-50/80'
                   : 'border-slate-800/80 bg-slate-950/50'
-              } ${selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
+              } ${effectiveSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
             >
               <span className="mr-auto text-[10px] text-slate-500 pl-1">
                 関連を追加:
@@ -783,6 +862,7 @@ export const CharacterCardNode = memo(
                 対立
               </button>
             </div>
+            )}
           </>
         )}
       </div>
