@@ -151,8 +151,10 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
 
   const relType = data?.relationType ?? 'neutral';
   const relMeta = RELATION_TYPE_META[relType] ?? RELATION_TYPE_META.neutral;
+  const genogramStyle = data?.genogramStyle ?? 'none';
   const curveStyle = data?.curveStyle ?? 'bezier';
   const isZigzag = Boolean(data?.zigzag);
+  const isParallelMulti = genogramStyle === 'close' || genogramStyle === 'fused';
 
   let edgePath: string;
   let labelX: number;
@@ -214,7 +216,28 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
   // 案2：線途中の方向矢印（線の長さが十分ある場合のみ描画）
   const edgeLen = Math.hypot(adjTargetX - adjSourceX, adjTargetY - adjSourceY);
   const showInlineArrows =
-    edgeLen > 120 && direction !== 'undirected' && !isZigzag;
+    edgeLen > 120 && direction !== 'undirected' && !isZigzag && !isParallelMulti;
+
+  // ジェノグラム用の平行線（親密=二重線 / 癒着=三重線）と中央記号（別居/ / 離婚// / 断絶||）の座標計算
+  const edgeDx = adjTargetX - adjSourceX;
+  const edgeDy = adjTargetY - adjSourceY;
+  const unitX = edgeLen > 0.5 ? edgeDx / edgeLen : 1;
+  const unitY = edgeLen > 0.5 ? edgeDy / edgeLen : 0;
+  const normX = -unitY;
+  const normY = unitX;
+  const edgeAngleDeg = (Math.atan2(edgeDy, edgeDx) * 180) / Math.PI;
+  // ラベルがある場合はラベルに隠れない位置（t=0.33）にジェノグラム記号を配置
+  const markerT = hasLabel && edgeLen > 140 ? 0.33 : 0.5;
+  const markerX = adjSourceX + edgeDx * markerT;
+  const markerY = adjSourceY + edgeDy * markerT;
+  const parallelOffsets =
+    genogramStyle === 'close'
+      ? [-3.4, 3.4]
+      : genogramStyle === 'fused'
+      ? [-4.8, 0, 4.8]
+      : [];
+  const baseStrokeWidth =
+    typeof style?.strokeWidth === 'number' ? style.strokeWidth : 2;
 
   const forwardArrow = showInlineArrows
     ? computeInlineArrow(
@@ -251,14 +274,111 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
           transition: 'opacity 160ms ease',
         }}
       >
-        <BaseEdge
-          id={id}
-          path={edgePath}
-          markerStart={markerStart}
-          markerEnd={markerEnd}
-          interactionWidth={28}
-          style={style}
-        />
+        {isParallelMulti ? (
+          <>
+            {/* クリック判定用の透明な太パス */}
+            <path
+              d={`M ${adjSourceX} ${adjSourceY} L ${adjTargetX} ${adjTargetY}`}
+              fill="none"
+              stroke="transparent"
+              strokeWidth={24}
+            />
+            {parallelOffsets.map((off, idx) => (
+              <line
+                key={idx}
+                x1={adjSourceX + normX * off}
+                y1={adjSourceY + normY * off}
+                x2={adjTargetX + normX * off}
+                y2={adjTargetY + normY * off}
+                stroke={strokeColor}
+                strokeWidth={Math.max(1.6, baseStrokeWidth * 0.72)}
+                strokeLinecap="round"
+              />
+            ))}
+          </>
+        ) : (
+          <BaseEdge
+            id={id}
+            path={edgePath}
+            markerStart={markerStart}
+            markerEnd={markerEnd}
+            interactionWidth={28}
+            style={style}
+          />
+        )}
+
+        {/* ジェノグラム記号：別居 (/) / 離婚 (//) / 断絶 (||) */}
+        {(genogramStyle === 'separation' ||
+          genogramStyle === 'divorce' ||
+          genogramStyle === 'cutoff') && (
+          <g
+            transform={`translate(${markerX.toFixed(1)}, ${markerY.toFixed(1)}) rotate(${edgeAngleDeg.toFixed(1)})`}
+            className="pointer-events-none"
+          >
+            {genogramStyle === 'separation' && (
+              <line
+                x1="-5"
+                y1="9"
+                x2="5"
+                y2="-9"
+                stroke={strokeColor}
+                strokeWidth="2.4"
+                strokeLinecap="round"
+              />
+            )}
+            {genogramStyle === 'divorce' && (
+              <>
+                <line
+                  x1="-9"
+                  y1="9"
+                  x2="1"
+                  y2="-9"
+                  stroke={strokeColor}
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                />
+                <line
+                  x1="-1"
+                  y1="9"
+                  x2="9"
+                  y2="-9"
+                  stroke={strokeColor}
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                />
+              </>
+            )}
+            {genogramStyle === 'cutoff' && (
+              <>
+                <rect
+                  x="-5"
+                  y="-6"
+                  width="10"
+                  height="12"
+                  fill={palette.canvasBgHex}
+                />
+                <line
+                  x1="-5"
+                  y1="-10"
+                  x2="-5"
+                  y2="10"
+                  stroke={strokeColor}
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                />
+                <line
+                  x1="5"
+                  y1="-10"
+                  x2="5"
+                  y2="10"
+                  stroke={strokeColor}
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                />
+              </>
+            )}
+          </g>
+        )}
 
         {/* 線途中のインライン方向矢印（▶） */}
         {forwardArrow && (

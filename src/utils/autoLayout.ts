@@ -1629,6 +1629,9 @@ export function resolveEcoNodeOverlaps(
   if (mode === 'affiliation') {
     return resolveAffiliationOverlaps(nodes, edges, entityMap, padding);
   }
+  if (mode === 'genogram') {
+    return resolveGenogramOverlaps(nodes, edges, entityMap, padding);
+  }
 
   return resolveFreeOverlaps(
     nodes,
@@ -2500,5 +2503,322 @@ export function computeAffiliationGridLayout(
 
   return resolveEcoNodeOverlaps(placed, edges, entityMap, DEFAULT_OVERLAP_PADDING, {
     layoutMode: 'affiliation',
+  });
+}
+
+const PARTNER_GENOGRAM_STYLES = new Set([
+  'marriage',
+  'cohabitation',
+  'separation',
+  'divorce',
+]);
+const PARENT_CHILD_GENOGRAM_STYLES = new Set(['parent_child', 'adoptive']);
+
+/**
+ * 各ノードの世代（-2:祖父母, -1:親, 0:本人, +1:子...）を
+ * エンティティ設定と親子・婚姻エッジから決定する。
+ */
+function inferNodeGenerations(
+  cardNodes: AppEcoNode[],
+  edges: AppEcoEdge[],
+  entityMap: Map<string, EntityProfile>
+): Map<string, number> {
+  const genMap = new Map<string, number>();
+
+  for (const n of cardNodes) {
+    const ent = n.data.entityId ? entityMap.get(n.data.entityId) : undefined;
+    if (typeof ent?.generation === 'number' && Number.isFinite(ent.generation)) {
+      genMap.set(n.id, ent.generation);
+    }
+  }
+
+  // 明示設定が無い場合は中心人物（または最初のノード）を 0 世代の基準にする
+  if (genMap.size === 0 && cardNodes.length > 0) {
+    const anchor = cardNodes.find((n) => n.data.isFocus) ?? cardNodes[0];
+    genMap.set(anchor.id, 0);
+  }
+
+  // 親子・婚姻エッジから未設定ノードの世代を反復伝播
+  for (let pass = 0; pass < cardNodes.length; pass++) {
+    let changed = false;
+    for (const e of edges) {
+      const gs = e.data?.genogramStyle ?? 'none';
+      const sg = genMap.get(e.source);
+      const tg = genMap.get(e.target);
+
+      if (PARENT_CHILD_GENOGRAM_STYLES.has(gs)) {
+        if (sg !== undefined && tg === undefined) {
+          genMap.set(e.target, sg + 1);
+          changed = true;
+        } else if (tg !== undefined && sg === undefined) {
+          genMap.set(e.source, tg - 1);
+          changed = true;
+        }
+      } else if (PARTNER_GENOGRAM_STYLES.has(gs)) {
+        if (sg !== undefined && tg === undefined) {
+          genMap.set(e.target, sg);
+          changed = true;
+        } else if (tg !== undefined && sg === undefined) {
+          genMap.set(e.source, tg);
+          changed = true;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+
+  for (const n of cardNodes) {
+    if (!genMap.has(n.id)) genMap.set(n.id, 0);
+  }
+
+  return genMap;
+}
+
+/**
+ * ジェノグラム（世代別・家系図）ルールに則った被り解消：
+ * - 世代ごとの段（行）を維持し、同じ段内で重なるカード同士だけを X 軸方向に分離する。
+ * - 上下の段同士が重なる場合のみ、下の段全体を Y 軸方向へ押し下げる。
+ * - すでに重なりが無ければ一切動かさない（完全べき等）。
+ */
+function resolveGenogramOverlaps(
+  nodes: AppEcoNode[],
+  edges: AppEcoEdge[],
+  entityMap: Map<string, EntityProfile>,
+  padding: number
+): AppEcoNode[] {
+  const cardNodes = nodes.filter((n) => n.data.kind !== 'group');
+  if (cardNodes.length <= 1) {
+    return fitGroupsToLinkedNodes(nodes, entityMap);
+  }
+
+  const posMap = new Map<string, { x: number; y: number }>(
+    nodes.map((n) => [n.id, { x: n.position.x, y: n.position.y }])
+  );
+  const dimMap = new Map<string, { width: number; height: number }>(
+    cardNodes.map((n) => [n.id, getEcoNodeDimensions(n, entityMap)])
+  );
+  const nodeToSelf = new Map<string, string>(cardNodes.map((n) => [n.id, n.id]));
+  const { pairEdgeLabel } = buildEdgeLabelMaps(edges, nodeToSelf);
+  const genMap = inferNodeGenerations(cardNodes, edges, entityMap);
+
+  const rowsMap = new Map<number, AppEcoNode[]>();
+  for (const n of cardNodes) {
+    const g = genMap.get(n.id) ?? 0;
+    if (!rowsMap.has(g)) rowsMap.set(g, []);
+    rowsMap.get(g)!.push(n);
+  }
+
+  const sortedGens = Array.from(rowsMap.keys()).sort((a, b) => a - b);
+
+  // 1. 各世代段（行）内で X 方向に重なりを解消
+  for (const g of sortedGens) {
+    const row = [...rowsMap.get(g)!].sort(
+      (a, b) => posMap.get(a.id)!.x - posMap.get(b.id)!.x
+    );
+    for (let i = 1; i < row.length; i++) {
+      const prev = row[i - 1];
+      const curr = row[i];
+      const pp = posMap.get(prev.id)!;
+      const pd = dimMap.get(prev.id)!;
+      const cp = posMap.get(curr.id)!;
+      const cd = dimMap.get(curr.id)!;
+
+      const lbl = pairEdgeLabel.get(makePairKey(prev.id, curr.id));
+      const { padX } = getRequiredPairPadding(
+        { x: pp.x, y: pp.y, w: pd.width, h: pd.height },
+        { x: cp.x, y: cp.y, w: cd.width, h: cd.height },
+        padding,
+        lbl
+      );
+
+      const minCurrX = pp.x + pd.width + padX;
+      if (cp.x < minCurrX) {
+        posMap.set(curr.id, { x: Math.ceil(minCurrX), y: cp.y });
+      }
+    }
+  }
+
+  // 2. 上下の世代段同士が縦に重なっている場合のみ、下の段を Y 方向に押し下げ
+  const minRowGap = Math.max(56, padding + 28);
+  let prevRowMaxY = Number.NEGATIVE_INFINITY;
+  for (const g of sortedGens) {
+    const row = rowsMap.get(g)!;
+    let rowMinY = Number.POSITIVE_INFINITY;
+    let rowMaxY = Number.NEGATIVE_INFINITY;
+    for (const n of row) {
+      const p = posMap.get(n.id)!;
+      const d = dimMap.get(n.id)!;
+      rowMinY = Math.min(rowMinY, p.y);
+      rowMaxY = Math.max(rowMaxY, p.y + d.height);
+    }
+
+    if (prevRowMaxY > Number.NEGATIVE_INFINITY && rowMinY < prevRowMaxY + minRowGap) {
+      const shiftY = Math.ceil(prevRowMaxY + minRowGap - rowMinY);
+      for (const n of row) {
+        const p = posMap.get(n.id)!;
+        posMap.set(n.id, { x: p.x, y: p.y + shiftY });
+      }
+      rowMaxY += shiftY;
+    }
+
+    prevRowMaxY = rowMaxY;
+  }
+
+  const updated = nodes.map((n) => {
+    if (n.data.kind === 'group') return n;
+    const p = posMap.get(n.id);
+    return p ? { ...n, position: p } : n;
+  });
+
+  return fitGroupsToLinkedNodes(updated, entityMap);
+}
+
+/**
+ * ジェノグラム（世代別・家系図）レイアウト：
+ * - 祖父母(-2) → 親(-1) → 本人(0) → 子(+1) → 孫(+2) の世代ごとに横段で整列。
+ * - 婚姻・事実婚・別居・離婚のパートナー同士は同じ段で隣り合わせに配置。
+ * - 子世代は親ノード（または両親の中点）の真下付近へ寄せて交差を最小化。
+ */
+export function computeGenogramLayout(
+  nodes: AppEcoNode[],
+  edges: AppEcoEdge[],
+  entityMap: Map<string, EntityProfile>
+): AppEcoNode[] {
+  const cardNodes = nodes.filter((n) => n.data.kind !== 'group');
+  if (cardNodes.length === 0) return nodes;
+
+  const dimMap = new Map<string, { width: number; height: number }>(
+    cardNodes.map((n) => [n.id, getEcoNodeDimensions(n, entityMap)])
+  );
+  const nodeToSelf = new Map<string, string>(cardNodes.map((n) => [n.id, n.id]));
+  const { pairEdgeLabel } = buildEdgeLabelMaps(edges, nodeToSelf);
+  const genMap = inferNodeGenerations(cardNodes, edges, entityMap);
+
+  // パートナー関係と親子関係を収集
+  const partnerMap = new Map<string, Set<string>>();
+  const parentsOf = new Map<string, string[]>();
+  for (const e of edges) {
+    const gs = e.data?.genogramStyle ?? 'none';
+    if (PARTNER_GENOGRAM_STYLES.has(gs)) {
+      if (!partnerMap.has(e.source)) partnerMap.set(e.source, new Set());
+      if (!partnerMap.has(e.target)) partnerMap.set(e.target, new Set());
+      partnerMap.get(e.source)!.add(e.target);
+      partnerMap.get(e.target)!.add(e.source);
+    } else if (PARENT_CHILD_GENOGRAM_STYLES.has(gs)) {
+      if (!parentsOf.has(e.target)) parentsOf.set(e.target, []);
+      parentsOf.get(e.target)!.push(e.source);
+    }
+  }
+
+  const rowsMap = new Map<number, AppEcoNode[]>();
+  for (const n of cardNodes) {
+    const g = genMap.get(n.id) ?? 0;
+    if (!rowsMap.has(g)) rowsMap.set(g, []);
+    rowsMap.get(g)!.push(n);
+  }
+
+  const sortedGens = Array.from(rowsMap.keys()).sort((a, b) => a - b);
+  const posMap = new Map<string, { x: number; y: number }>();
+  const rowGap = 72;
+  let curY = 80;
+
+  for (const g of sortedGens) {
+    const rowNodes = rowsMap.get(g)!;
+    const rowIdSet = new Set(rowNodes.map((n) => n.id));
+
+    // パートナー同士を同じグループにまとめる
+    const visited = new Set<string>();
+    const units: AppEcoNode[][] = [];
+
+    for (const n of rowNodes) {
+      if (visited.has(n.id)) continue;
+      const group: AppEcoNode[] = [n];
+      visited.add(n.id);
+      for (const pid of partnerMap.get(n.id) ?? []) {
+        if (!visited.has(pid) && rowIdSet.has(pid)) {
+          const pNode = rowNodes.find((x) => x.id === pid);
+          if (pNode) {
+            group.push(pNode);
+            visited.add(pid);
+          }
+        }
+      }
+      // 男性(□)を左、女性(○)を右に寄せるジェノグラム慣例順
+      group.sort((a, b) => {
+        const ga = a.data.entityId ? entityMap.get(a.data.entityId)?.genogramGender : undefined;
+        const gb = b.data.entityId ? entityMap.get(b.data.entityId)?.genogramGender : undefined;
+        const score = (x?: string) => (x === 'male' ? 0 : x === 'female' ? 2 : 1);
+        return score(ga) - score(gb);
+      });
+      units.push(group);
+    }
+
+    // 親の平均 X 座標（すでに配置済みの親がいれば）でソートして交差を最小化
+    const desiredCenterX = (group: AppEcoNode[]): number => {
+      const parentXs: number[] = [];
+      for (const m of group) {
+        for (const pid of parentsOf.get(m.id) ?? []) {
+          const pp = posMap.get(pid);
+          const pd = dimMap.get(pid);
+          if (pp && pd) parentXs.push(pp.x + pd.width / 2);
+        }
+      }
+      if (parentXs.length > 0) {
+        return parentXs.reduce((s, x) => s + x, 0) / parentXs.length;
+      }
+      return Number.POSITIVE_INFINITY;
+    };
+
+    units.sort((a, b) => {
+      const xa = desiredCenterX(a);
+      const xb = desiredCenterX(b);
+      if (xa !== xb) return xa - xb;
+      const aFocus = a.some((n) => n.data.isFocus) ? 0 : 1;
+      const bFocus = b.some((n) => n.data.isFocus) ? 0 : 1;
+      return aFocus - bFocus;
+    });
+
+    const orderedRow = units.flat();
+    const rowMaxH = Math.max(...orderedRow.map((n) => dimMap.get(n.id)!.height));
+
+    // 行全体の横幅を計算して中央揃え（x=760 基準）
+    const xs: number[] = [0];
+    for (let i = 1; i < orderedRow.length; i++) {
+      const prev = orderedRow[i - 1];
+      const curr = orderedRow[i];
+      const pd = dimMap.get(prev.id)!;
+      const lbl = pairEdgeLabel.get(makePairKey(prev.id, curr.id));
+      const { padX } = getRequiredPairPadding(
+        { x: 0, y: 0, w: pd.width, h: pd.height },
+        { x: pd.width + 60, y: 0, w: dimMap.get(curr.id)!.width, h: dimMap.get(curr.id)!.height },
+        DEFAULT_OVERLAP_PADDING,
+        lbl
+      );
+      xs.push(xs[i - 1] + pd.width + padX);
+    }
+
+    const lastNode = orderedRow[orderedRow.length - 1];
+    const totalRowW =
+      xs[xs.length - 1] + dimMap.get(lastNode.id)!.width;
+    const startX = Math.round(760 - totalRowW / 2);
+
+    orderedRow.forEach((n, idx) => {
+      const d = dimMap.get(n.id)!;
+      posMap.set(n.id, {
+        x: Math.round(startX + xs[idx]),
+        y: Math.round(curY + (rowMaxH - d.height) / 2),
+      });
+    });
+
+    curY += rowMaxH + rowGap;
+  }
+
+  const placed = nodes.map((n) => {
+    const p = posMap.get(n.id);
+    return p ? { ...n, position: p } : n;
+  });
+
+  return resolveEcoNodeOverlaps(placed, edges, entityMap, DEFAULT_OVERLAP_PADDING, {
+    layoutMode: 'genogram',
   });
 }

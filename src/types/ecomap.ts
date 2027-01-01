@@ -26,6 +26,26 @@ export type EcoNodeKind =
   | 'group';       // 陣営枠・エリア枠（リサイズ可能な背景フレーム）
 
 /**
+ * ジェノグラム（家族図）用の性別記号
+ */
+export type GenogramGender = 'male' | 'female' | 'other' | 'unknown';
+
+/**
+ * ジェノグラム（家族図）用の関係線記号
+ */
+export type GenogramEdgeStyle =
+  | 'none'
+  | 'marriage'      // 婚姻（実線）
+  | 'cohabitation'  // 事実婚・同棲（破線）
+  | 'separation'    // 別居（斜線1本 /）
+  | 'divorce'       // 離婚（斜線2本 //）
+  | 'parent_child'  // 親子（直交線）
+  | 'adoptive'      // 養子縁組（破線・直交）
+  | 'close'         // 極めて親密（二重線 ═）
+  | 'fused'         // 癒着・過密（三重線 ≡）
+  | 'cutoff';       // 断絶・絶縁（区切り線 ||）
+
+/**
  * プロジェクト横断で管理するキャラクター／組織／要素のマスターデータ。
  * 複数のエコマップボード間で同一エンティティを共有でき、
  * 将来的にフローチャート側の登場キャラとも entityId で統合可能。
@@ -41,6 +61,10 @@ export interface EntityProfile {
   affiliation: string;       // 所属 / 陣営 / グループ
   ageOrSpec: string;         // 年齢 / 種族 / 規模など
   genderOrType: string;      // 性別 / 属性 / 性格タイプなど
+  // ジェノグラム（家族図）要素
+  genogramGender?: GenogramGender; // □男性 / ○女性 / ◇その他 / ?不明
+  isDeceased?: boolean;            // 故人（記号に✕を重ねて表示）
+  generation?: number;             // 世代（-2:祖父母, -1:親, 0:本人, 1:子, 2:孫）
   tagline: string;           // 一言キャッチコピー・特徴
   bio: string;               // 詳細設定・経歴・性格メモ
   tags: string[];            // 検索・分類用タグ
@@ -108,12 +132,13 @@ export interface EcoEdgeData extends Record<string, unknown> {
   curveStyle?: RelationCurveStyle;
   dashed?: boolean;
   zigzag?: boolean;          // ギザギザ線（緊張・葛藤・対立表現）
+  genogramStyle?: GenogramEdgeStyle; // ジェノグラム関係記号（婚姻/離婚/別居/親子/親密/癒着/断絶）
   animated?: boolean;
 }
 
 export type AppEcoEdge = Edge<EcoEdgeData>;
 
-export type EcoLayoutMode = 'free' | 'radial' | 'circle' | 'affiliation';
+export type EcoLayoutMode = 'free' | 'radial' | 'circle' | 'affiliation' | 'genogram';
 
 /**
  * 1つのエコマップ（相関図ボード）

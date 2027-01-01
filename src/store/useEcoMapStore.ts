@@ -30,6 +30,7 @@ import { ECO_NODE_KIND_META, RELATION_TYPE_META } from '../utils/colors';
 import {
   computeAffiliationGridLayout,
   computeCircleEcoLayout,
+  computeGenogramLayout,
   computeRadialEcoLayout,
   DEFAULT_OVERLAP_PADDING,
   fitGroupsToLinkedNodes,
@@ -260,7 +261,9 @@ export interface EcoMapStoreState {
   deleteEdge: (edgeId: string) => void;
 
   // Auto layouts
-  autoLayoutActiveBoard: (mode: 'radial' | 'circle' | 'affiliation') => void;
+  autoLayoutActiveBoard: (
+    mode: 'radial' | 'circle' | 'affiliation' | 'genogram'
+  ) => void;
   resolveOverlapsActiveBoard: () => void;
 }
 
@@ -1700,6 +1703,8 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
         );
       } else if (mode === 'circle') {
         nextNodes = computeCircleEcoLayout(board.nodes, board.edges, entityMap);
+      } else if (mode === 'genogram') {
+        nextNodes = computeGenogramLayout(board.nodes, board.edges, entityMap);
       } else {
         nextNodes = computeAffiliationGridLayout(
           board.nodes,

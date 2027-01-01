@@ -11,6 +11,7 @@ import {
   Orbit,
   CircleDot,
   Columns3,
+  GitFork,
   LayoutGrid,
   Link2,
   Eye,
@@ -55,6 +56,7 @@ const QUICK_NODE_BUTTONS: {
 ];
 
 const GROUP_PRESETS = [
+  { label: '同居世帯 / 別居家族 / 支援機関', items: '同居世帯, 別居家族, 医療・支援機関', color: 'amber' as AccentColor },
   { label: '味方 / 中立 / 敵対', items: '味方陣営, 中立勢力, 敵対陣営', color: 'indigo' as AccentColor },
   { label: '家族 / 学校・職場 / 地域', items: '家族・親族, 学校・職場, 地域・支援機関', color: 'emerald' as AccentColor },
   { label: '王宮 / 騎士団 / 教会 / 裏社会', items: '王宮, 騎士団, 教会, 裏社会', color: 'amber' as AccentColor },
@@ -153,6 +155,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
       ? '円形配置ルール'
       : layoutMode === 'affiliation'
       ? '陣営別ルール'
+      : layoutMode === 'genogram'
+      ? '家系図（世代別）ルール'
       : '現在配置ベース';
 
   return (
@@ -375,6 +379,17 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         >
           <Columns3 className="h-3.5 w-3.5 text-emerald-400" />
           <span className="hidden xl:inline">陣営別</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => autoLayoutActiveBoard('genogram')}
+          title="ジェノグラム・世代別に家系図として自動整列"
+          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 transition ${
+            layoutMode === 'genogram' ? layoutActiveClass : btnBase
+          }`}
+        >
+          <GitFork className="h-3.5 w-3.5 text-amber-400" />
+          <span className="hidden xl:inline">家系図</span>
         </button>
         <button
           type="button"

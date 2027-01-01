@@ -1,6 +1,10 @@
 import type {
   AccentColor,
   EcoNodeKind,
+  GenogramEdgeStyle,
+  GenogramGender,
+  RelationCurveStyle,
+  RelationDirection,
   RelationType,
   UiThemeMode,
 } from '../types/ecomap';
@@ -357,5 +361,140 @@ export const RELATION_TYPE_META: Record<RelationType, RelationTypeMeta> = {
     defaultDashed: false,
     defaultZigzag: false,
     description: '同僚・顔見知り・通常の所属関係（スレート実線）',
+  },
+};
+
+export const GENOGRAM_GENDER_META: Record<
+  GenogramGender,
+  { label: string; symbol: string }
+> = {
+  male: { label: '男性 (□)', symbol: '□' },
+  female: { label: '女性 (○)', symbol: '○' },
+  other: { label: 'その他 (◇)', symbol: '◇' },
+  unknown: { label: '不明 (?)', symbol: '?' },
+};
+
+export const GENOGRAM_GENERATION_OPTIONS: { value: number; label: string; shortLabel: string }[] = [
+  { value: -2, label: '祖父母世代 (-2)', shortLabel: '祖父母世代' },
+  { value: -1, label: '親世代 (-1)', shortLabel: '親世代' },
+  { value: 0, label: '本人世代 (0)', shortLabel: '本人世代' },
+  { value: 1, label: '子世代 (+1)', shortLabel: '子世代' },
+  { value: 2, label: '孫世代 (+2)', shortLabel: '孫世代' },
+];
+
+export interface GenogramEdgeStyleMeta {
+  label: string;
+  shortLabel: string;
+  symbol: string;
+  defaultLabel: string;
+  defaultDirection: RelationDirection;
+  defaultCurveStyle: RelationCurveStyle;
+  defaultDashed: boolean;
+  defaultColor: AccentColor;
+}
+
+export const GENOGRAM_EDGE_STYLE_META: Record<
+  GenogramEdgeStyle,
+  GenogramEdgeStyleMeta
+> = {
+  none: {
+    label: '指定なし（通常）',
+    shortLabel: '通常',
+    symbol: '—',
+    defaultLabel: '',
+    defaultDirection: 'bidirectional',
+    defaultCurveStyle: 'bezier',
+    defaultDashed: false,
+    defaultColor: 'sky',
+  },
+  marriage: {
+    label: '婚姻（夫婦）',
+    shortLabel: '婚姻',
+    symbol: '═',
+    defaultLabel: '婚姻',
+    defaultDirection: 'undirected',
+    defaultCurveStyle: 'straight',
+    defaultDashed: false,
+    defaultColor: 'amber',
+  },
+  cohabitation: {
+    label: '事実婚・同棲',
+    shortLabel: '事実婚',
+    symbol: '┄',
+    defaultLabel: '事実婚',
+    defaultDirection: 'undirected',
+    defaultCurveStyle: 'straight',
+    defaultDashed: true,
+    defaultColor: 'amber',
+  },
+  separation: {
+    label: '別居 (/)',
+    shortLabel: '別居',
+    symbol: '/',
+    defaultLabel: '別居',
+    defaultDirection: 'undirected',
+    defaultCurveStyle: 'straight',
+    defaultDashed: false,
+    defaultColor: 'slate',
+  },
+  divorce: {
+    label: '離婚 (//)',
+    shortLabel: '離婚',
+    symbol: '//',
+    defaultLabel: '離婚',
+    defaultDirection: 'undirected',
+    defaultCurveStyle: 'straight',
+    defaultDashed: false,
+    defaultColor: 'rose',
+  },
+  parent_child: {
+    label: '親子（実子）',
+    shortLabel: '親子',
+    symbol: '└',
+    defaultLabel: '親子',
+    defaultDirection: 'unidirectional',
+    defaultCurveStyle: 'smoothstep',
+    defaultDashed: false,
+    defaultColor: 'amber',
+  },
+  adoptive: {
+    label: '養子縁組',
+    shortLabel: '養子',
+    symbol: '└┄',
+    defaultLabel: '養子',
+    defaultDirection: 'unidirectional',
+    defaultCurveStyle: 'smoothstep',
+    defaultDashed: true,
+    defaultColor: 'amber',
+  },
+  close: {
+    label: '極めて親密 (二重線)',
+    shortLabel: '親密 ═',
+    symbol: '═',
+    defaultLabel: '親密',
+    defaultDirection: 'undirected',
+    defaultCurveStyle: 'straight',
+    defaultDashed: false,
+    defaultColor: 'emerald',
+  },
+  fused: {
+    label: '癒着・過密 (三重線)',
+    shortLabel: '癒着 ≡',
+    symbol: '≡',
+    defaultLabel: '癒着',
+    defaultDirection: 'undirected',
+    defaultCurveStyle: 'straight',
+    defaultDashed: false,
+    defaultColor: 'violet',
+  },
+  cutoff: {
+    label: '断絶・絶縁 (||)',
+    shortLabel: '断絶 ||',
+    symbol: '||',
+    defaultLabel: '断絶',
+    defaultDirection: 'undirected',
+    defaultCurveStyle: 'straight',
+    defaultDashed: false,
+    defaultColor: 'rose',
   },
 };

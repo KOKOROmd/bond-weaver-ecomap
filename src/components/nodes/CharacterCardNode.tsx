@@ -18,9 +18,132 @@ import {
   Shield,
   Briefcase,
 } from 'lucide-react';
-import type { AppEcoNode, EcoNodeKind } from '../../types/ecomap';
-import { ACCENT_COLORS, ECO_NODE_KIND_META, UI_THEMES } from '../../utils/colors';
+import type { AppEcoNode, EcoNodeKind, GenogramGender } from '../../types/ecomap';
+import {
+  ACCENT_COLORS,
+  ECO_NODE_KIND_META,
+  GENOGRAM_GENERATION_OPTIONS,
+  UI_THEMES,
+} from '../../utils/colors';
 import { useEcoMapStore } from '../../store/useEcoMapStore';
+
+/**
+ * ジェノグラム標準の人物記号（□男性 / ○女性 / ◇その他 / ?不明、本人二重枠、故人✕）
+ */
+const GenogramSymbolIcon: React.FC<{
+  gender?: GenogramGender;
+  isFocus?: boolean;
+  isDeceased?: boolean;
+  color: string;
+  size?: number;
+}> = ({ gender, isFocus, isDeceased, color, size = 18 }) => {
+  const g = gender ?? 'unknown';
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      className="shrink-0 overflow-visible"
+      aria-hidden="true"
+    >
+      {g === 'male' && (
+        <>
+          <rect
+            x="3"
+            y="3"
+            width="18"
+            height="18"
+            rx="1.5"
+            fill="none"
+            stroke={color}
+            strokeWidth="2.1"
+          />
+          {isFocus && (
+            <rect
+              x="6.5"
+              y="6.5"
+              width="11"
+              height="11"
+              rx="1"
+              fill="none"
+              stroke={color}
+              strokeWidth="1.5"
+            />
+          )}
+        </>
+      )}
+      {g === 'female' && (
+        <>
+          <circle
+            cx="12"
+            cy="12"
+            r="9"
+            fill="none"
+            stroke={color}
+            strokeWidth="2.1"
+          />
+          {isFocus && (
+            <circle
+              cx="12"
+              cy="12"
+              r="5.6"
+              fill="none"
+              stroke={color}
+              strokeWidth="1.5"
+            />
+          )}
+        </>
+      )}
+      {g === 'other' && (
+        <>
+          <polygon
+            points="12,2.5 21.5,12 12,21.5 2.5,12"
+            fill="none"
+            stroke={color}
+            strokeWidth="2.1"
+          />
+          {isFocus && (
+            <polygon
+              points="12,6.2 17.8,12 12,17.8 6.2,12"
+              fill="none"
+              stroke={color}
+              strokeWidth="1.5"
+            />
+          )}
+        </>
+      )}
+      {g === 'unknown' && (
+        <>
+          <circle
+            cx="12"
+            cy="12"
+            r="9"
+            fill="none"
+            stroke={color}
+            strokeWidth="1.8"
+            strokeDasharray="3 2.5"
+          />
+          <text
+            x="12"
+            y="16"
+            textAnchor="middle"
+            fontSize="12"
+            fontWeight="700"
+            fill={color}
+          >
+            ?
+          </text>
+        </>
+      )}
+      {isDeceased && (
+        <g stroke="#f43f5e" strokeWidth="2.2" strokeLinecap="round">
+          <line x1="4" y1="4" x2="20" y2="20" />
+          <line x1="20" y1="4" x2="4" y2="20" />
+        </g>
+      )}
+    </svg>
+  );
+};
 
 const KIND_ICONS: Record<EcoNodeKind, React.ComponentType<{ className?: string }>> = {
   character: User,
@@ -178,6 +301,13 @@ export const CharacterCardNode = memo(
     };
 
     const initialChar = (displayName.trim()[0] || '?').toUpperCase();
+    const hasGenogramSymbol = Boolean(
+      entity?.genogramGender || entity?.isDeceased
+    );
+    const generationMeta =
+      entity?.generation !== undefined
+        ? GENOGRAM_GENERATION_OPTIONS.find((o) => o.value === entity.generation)
+        : undefined;
 
     return (
       <div
@@ -236,17 +366,40 @@ export const CharacterCardNode = memo(
           } px-2.5 py-1.5 ${headerBg}`}
         >
           <div className="flex items-center gap-1.5 min-w-0">
-            <Icon className={`h-3.5 w-3.5 shrink-0 ${badgeText}`} />
+            {hasGenogramSymbol ? (
+              <span
+                title={`ジェノグラム記号${entity?.isDeceased ? '（故人）' : ''}${data.isFocus ? '（本人・二重枠）' : ''}`}
+                className="inline-flex items-center"
+              >
+                <GenogramSymbolIcon
+                  gender={entity?.genogramGender}
+                  isFocus={data.isFocus}
+                  isDeceased={entity?.isDeceased}
+                  color={theme.hex}
+                  size={16}
+                />
+              </span>
+            ) : (
+              <Icon className={`h-3.5 w-3.5 shrink-0 ${badgeText}`} />
+            )}
             <span className={`truncate text-[11px] font-semibold tracking-wide ${badgeText}`}>
               {kindMeta.shortLabel}
             </span>
             {data.isFocus && (
               <span
-                title="このエコマップの中心人物"
+                title="このエコマップの中心人物（ジェノグラム本人）"
                 className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 px-1.5 py-0.2 text-[9.5px] font-bold text-amber-400"
               >
                 <Star className="h-2.5 w-2.5 fill-amber-400" />
                 中心
+              </span>
+            )}
+            {entity?.isDeceased && (
+              <span
+                title="故人"
+                className="inline-flex items-center rounded-full bg-rose-500/15 border border-rose-400/40 px-1.5 py-0.2 text-[9.5px] font-bold text-rose-400"
+              >
+                故人
               </span>
             )}
           </div>
@@ -473,10 +626,21 @@ export const CharacterCardNode = memo(
                 </div>
               </div>
 
-              {/* 年齢・種族・性別などのクイックメタ */}
-              {(entity?.ageOrSpec || entity?.genderOrType) && (
+              {/* 年齢・種族・性別・世代などのクイックメタ */}
+              {(entity?.ageOrSpec || entity?.genderOrType || generationMeta) && (
                 <div className="flex flex-wrap gap-1 text-[10.5px]">
-                  {entity.ageOrSpec && (
+                  {generationMeta && (
+                    <span
+                      className={`rounded px-1.5 py-0.5 border font-medium ${
+                        isLight
+                          ? 'bg-amber-50 border-amber-200 text-amber-800'
+                          : 'bg-amber-500/15 border-amber-400/30 text-amber-200'
+                      }`}
+                    >
+                      {generationMeta.shortLabel}
+                    </span>
+                  )}
+                  {entity?.ageOrSpec && (
                     <span
                       className={`rounded px-1.5 py-0.5 border ${
                         isLight
@@ -487,7 +651,7 @@ export const CharacterCardNode = memo(
                       {entity.ageOrSpec}
                     </span>
                   )}
-                  {entity.genderOrType && (
+                  {entity?.genderOrType && (
                     <span
                       className={`rounded px-1.5 py-0.5 border ${
                         isLight

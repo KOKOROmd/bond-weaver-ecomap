@@ -20,12 +20,17 @@ import { useEcoMapStore } from '../../store/useEcoMapStore';
 import {
   ACCENT_COLORS,
   ECO_NODE_KIND_META,
+  GENOGRAM_EDGE_STYLE_META,
+  GENOGRAM_GENDER_META,
+  GENOGRAM_GENERATION_OPTIONS,
   RELATION_TYPE_META,
   UI_THEMES,
 } from '../../utils/colors';
 import type {
   AccentColor,
   EcoNodeKind,
+  GenogramEdgeStyle,
+  GenogramGender,
   RelationCurveStyle,
   RelationDirection,
   RelationType,
@@ -275,6 +280,63 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   </button>
                 );
               })}
+            </div>
+          </div>
+
+          {/* ジェノグラム記号（婚姻・別居・離婚・親子・親密・癒着・断絶） */}
+          <div className={`rounded-xl border p-3 space-y-2 ${subCardCls}`}>
+            <div className="flex items-center justify-between">
+              <label className="text-[11px] font-bold text-amber-400">
+                ジェノグラム記号（家族図）
+              </label>
+              <span className="text-[10px] text-slate-400">
+                婚姻 / 離婚 / 親子 / 断絶
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(Object.keys(GENOGRAM_EDGE_STYLE_META) as GenogramEdgeStyle[]).map(
+                (gs) => {
+                  const meta = GENOGRAM_EDGE_STYLE_META[gs];
+                  const active = (d?.genogramStyle ?? 'none') === gs;
+                  return (
+                    <button
+                      key={gs}
+                      type="button"
+                      onClick={() => {
+                        if (gs === 'none') {
+                          updateEdgeData(selectedEdge.id, {
+                            genogramStyle: 'none',
+                          });
+                          return;
+                        }
+                        const currentLabel = (d?.label ?? '').trim();
+                        const isPrevAutoLabel = Object.values(
+                          GENOGRAM_EDGE_STYLE_META
+                        ).some((m) => m.defaultLabel === currentLabel);
+                        updateEdgeData(selectedEdge.id, {
+                          genogramStyle: gs,
+                          direction: meta.defaultDirection,
+                          curveStyle: meta.defaultCurveStyle,
+                          dashed: meta.defaultDashed,
+                          zigzag: false,
+                          color: meta.defaultColor,
+                          label:
+                            !currentLabel || isPrevAutoLabel
+                              ? meta.defaultLabel
+                              : currentLabel,
+                        });
+                      }}
+                      className={`rounded-lg border px-2 py-1 text-left text-[11px] font-semibold transition ${
+                        active
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                          : `${borderCls} hover:border-slate-500`
+                      }`}
+                    >
+                      {meta.shortLabel}
+                    </button>
+                  );
+                }
+              )}
             </div>
           </div>
 
@@ -1001,6 +1063,100 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 />
               </div>
             </div>
+
+            {/* ジェノグラム（家族図）設定 */}
+            {selectedEntity.kind === 'character' && (
+              <div className={`rounded-xl border p-2.5 space-y-2 ${subCardCls}`}>
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-amber-400">
+                    ジェノグラム設定（家族図記号）
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    中心指定で二重枠
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-5 gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateEntity(selectedEntity.id, {
+                        genogramGender: undefined,
+                      })
+                    }
+                    className={`rounded-lg border py-1 text-[10.5px] font-semibold transition ${
+                      !selectedEntity.genogramGender
+                        ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
+                        : `${borderCls} hover:border-slate-500`
+                    }`}
+                  >
+                    なし
+                  </button>
+                  {(
+                    ['male', 'female', 'other', 'unknown'] as GenogramGender[]
+                  ).map((g) => {
+                    const active = selectedEntity.genogramGender === g;
+                    return (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() =>
+                          updateEntity(selectedEntity.id, { genogramGender: g })
+                        }
+                        title={GENOGRAM_GENDER_META[g].label}
+                        className={`rounded-lg border py-1 text-[11px] font-bold transition ${
+                          active
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                            : `${borderCls} hover:border-slate-500`
+                        }`}
+                      >
+                        {GENOGRAM_GENDER_META[g].symbol}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedEntity.isDeceased)}
+                      onChange={(e) =>
+                        updateEntity(selectedEntity.id, {
+                          isDeceased: e.target.checked,
+                        })
+                      }
+                    />
+                    <span>故人（✕ 記号）</span>
+                  </label>
+
+                  <select
+                    value={
+                      selectedEntity.generation === undefined
+                        ? ''
+                        : String(selectedEntity.generation)
+                    }
+                    onChange={(e) =>
+                      updateEntity(selectedEntity.id, {
+                        generation:
+                          e.target.value === ''
+                            ? undefined
+                            : Number(e.target.value),
+                      })
+                    }
+                    title="家系図（世代別）整列で使う世代段"
+                    className={`rounded-lg border px-2 py-1 text-[11px] outline-none ${inputCls}`}
+                  >
+                    <option value="">世代: 自動</option>
+                    {GENOGRAM_GENERATION_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
 
             <div className="space-y-1">
               <label className="text-[11px] font-bold text-slate-400">
