@@ -14,6 +14,8 @@ export const App: React.FC = () => {
   const canvasWrapperRef = useRef<HTMLDivElement | null>(null);
   const [showCustomFields, setShowCustomFields] = useState(false);
   const [showMatrix, setShowMatrix] = useState(false);
+  const [showLeft, setShowLeft] = useState(true);
+  const [showRight, setShowRight] = useState(true);
   const [showExport, setShowExport] = useState(false);
 
   const uiTheme = useEcoMapStore((s) => s.uiTheme);
@@ -29,11 +31,13 @@ export const App: React.FC = () => {
         }`}
       >
         {/* 左：プロジェクト切替・複数マップ一覧 / キャラクター名簿マスター */}
-        <LeftSidebar onOpenMatrix={() => setShowMatrix(true)} />
+        {showLeft && <LeftSidebar onOpenMatrix={() => setShowMatrix(true)} />}
 
         {/* 中央：ツールバー＋エコマップキャンバス */}
         <div className="flex min-w-0 flex-1 flex-col h-full">
           <TopToolbar
+            onToggleLeft={() => setShowLeft((v) => !v)}
+            onToggleRight={() => setShowRight((v) => !v)}
             onOpenCustomFields={() => setShowCustomFields(true)}
             onOpenExport={() => setShowExport(true)}
           />
@@ -41,7 +45,7 @@ export const App: React.FC = () => {
         </div>
 
         {/* 右：選択キャラクター設定・関係性詳細・マップ設定インスペクタ */}
-        <RightInspector onOpenCustomFields={() => setShowCustomFields(true)} />
+        {showRight && <RightInspector onOpenCustomFields={() => setShowCustomFields(true)} />}
 
         {/* モーダル群 */}
         {showCustomFields && (

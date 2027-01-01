@@ -11,7 +11,7 @@ import {
   type NodeTypes,
   type EdgeTypes,
 } from '@xyflow/react';
-import { GripHorizontal, Link2, RotateCcw, Scan, X } from 'lucide-react';
+import { GripHorizontal, Link2, Maximize, RotateCcw, X } from 'lucide-react';
 import { CharacterCardNode } from '../nodes/CharacterCardNode';
 import { GroupFrameNode } from '../nodes/GroupFrameNode';
 import { RelationEdge, type EdgeRenderMeta } from '../edges/RelationEdge';
@@ -197,15 +197,22 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
     persistMinimapPos(null);
   }, [persistMinimapPos]);
 
-  // キャンバスサイズ変更時に全体図が画面外へはみ出さないよう補正
+  // キャンバスサイズ変更時（ウィンドウリサイズ・左右パネル開閉時）に全体図が画面外へはみ出さないよう補正
   useEffect(() => {
-    if (!minimapPos) return;
-    const handleResize = () => {
-      setMinimapPos((prev) => (prev ? clampMinimapPos(prev.x, prev.y) : null));
-    };
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, [minimapPos, clampMinimapPos]);
+    const container = canvasWrapperRef.current;
+    if (!container) return;
+    const observer = new ResizeObserver(() => {
+      setMinimapPos((prev) => {
+        if (!prev) return prev;
+        const clamped = clampMinimapPos(prev.x, prev.y);
+        if (clamped.x === prev.x && clamped.y === prev.y) return prev;
+        persistMinimapPos(clamped);
+        return clamped;
+      });
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [canvasWrapperRef, clampMinimapPos, persistMinimapPos]);
 
   const sourceNodeName = useMemo(() => {
     if (!connectSourceNodeId) return null;
@@ -650,7 +657,7 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
                     : 'text-slate-400 hover:bg-slate-800 hover:text-white'
                 }`}
               >
-                <Scan className="h-2.5 w-2.5" />
+                <Maximize className="h-2.5 w-2.5" />
               </button>
               {minimapPos && (
                 <button
