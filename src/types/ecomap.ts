@@ -58,7 +58,8 @@ export interface EntityProfile {
   avatarDataUrl?: string;    // アップロード画像（縮小済みDataURL）
   avatarEmoji?: string;      // 任意の絵文字アイコン
   role: string;              // 役割 / 職業 / 立場 / 続柄
-  affiliation: string;       // 所属 / 陣営 / グループ
+  affiliation: string;       // 所属 / 陣営 / グループ（後方互換・表示用）
+  affiliations?: string[];   // 複数所属 / 陣営リスト（2つ以上の陣営に同時所属可能）
   ageOrSpec: string;         // 年齢 / 種族 / 規模など
   genderOrType: string;      // 性別 / 属性 / 性格タイプなど
   // ジェノグラム（家族図）要素
@@ -80,8 +81,9 @@ export interface EntityProfile {
 export interface EcoNodeData extends Record<string, unknown> {
   kind: EcoNodeKind;
   entityId?: string;         // EntityProfile.id への参照（group 以外は基本紐づく）
-  // 所属する陣営・エリア枠（group ノードの id）へのリンク
+  // 所属する陣営・エリア枠（group ノードの id）へのリンク（複数枠に同時リンク可能）
   linkedGroupId?: string;
+  linkedGroupIds?: string[];
   // ボード固有の上書き・状態メモ
   statusNote?: string;       // 例: "第1話時点では記憶喪失", "このルートでは敵対"
   isFocus?: boolean;         // エコマップの中心人物（フォーカス）フラグ

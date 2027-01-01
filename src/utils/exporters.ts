@@ -13,6 +13,7 @@ import {
   collectUsedLegendEntries,
   type LegendEntry,
 } from '../components/canvas/MapLegend';
+import { formatEntityAffiliations } from './affiliations';
 
 function sanitizeMermaid(text: string): string {
   return text.replace(/"/g, '”').replace(/\r?\n/g, ' ').trim();
@@ -174,7 +175,8 @@ export function generateCharacterSheetMarkdown(project: EcoMapProject): string {
     lines.push(`### ${entity.avatarEmoji ? `${entity.avatarEmoji} ` : ''}${entity.name}${rubyPart} [${kindLabel}]`);
 
     const attrs: string[] = [];
-    if (entity.affiliation) attrs.push(`**${project.affiliationLabel}**: ${entity.affiliation}`);
+    const affText = formatEntityAffiliations(entity, ' / ');
+    if (affText) attrs.push(`**${project.affiliationLabel}**: ${affText}`);
     if (entity.role) attrs.push(`**${project.roleLabel}**: ${entity.role}`);
     if (entity.ageOrSpec) attrs.push(`**年齢/種族**: ${entity.ageOrSpec}`);
     if (entity.genderOrType) attrs.push(`**性別/属性**: ${entity.genderOrType}`);

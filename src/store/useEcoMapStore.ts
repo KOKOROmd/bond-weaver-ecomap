@@ -28,6 +28,12 @@ import {
 } from '../data/presets';
 import { ECO_NODE_KIND_META, RELATION_TYPE_META } from '../utils/colors';
 import {
+  buildAffiliationsPatch,
+  buildLinkedGroupPatch,
+  getEntityAffiliations,
+  getNodeLinkedGroupIds,
+} from '../utils/affiliations';
+import {
   computeAffiliationGridLayout,
   computeCircleEcoLayout,
   computeGenogramLayout,
@@ -324,6 +330,12 @@ export interface EcoMapStoreState {
   updateGroupDimensions: (nodeId: string, width: number, height: number) => void;
   // 陣営・エリア枠とノードのリンク管理
   linkNodeToGroup: (nodeId: string, groupId: string | undefined) => void;
+  toggleNodeGroupLink: (
+    nodeId: string,
+    groupId: string,
+    forceLinked?: boolean
+  ) => void;
+  setNodeLinkedGroups: (nodeId: string, groupIds: string[]) => void;
   autoLinkGroupByAffiliation: (groupId: string) => number;
   captureNodesInsideGroup: (groupId: string) => number;
   fitGroupToMembers: (groupId?: string) => void;
@@ -626,6 +638,11 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
         concept: '✨',
         note: '📝',
       };
+      const affPatch = Array.isArray(overrides.affiliations)
+        ? buildAffiliationsPatch(overrides.affiliations)
+        : buildAffiliationsPatch(
+            overrides.affiliation ? [overrides.affiliation] : []
+          );
       const entity: EntityProfile = {
         id: `ent_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         kind,
@@ -634,7 +651,8 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
         avatarDataUrl: overrides.avatarDataUrl,
         avatarEmoji: overrides.avatarEmoji ?? emojiDefaults[kind],
         role: overrides.role ?? '',
-        affiliation: overrides.affiliation ?? '',
+        affiliation: affPatch.affiliation,
+        affiliations: affPatch.affiliations,
         ageOrSpec: overrides.ageOrSpec ?? '',
         genderOrType: overrides.genderOrType ?? '',
         tagline: overrides.tagline ?? '',
@@ -656,10 +674,24 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
       const keys = Object.keys(patch).sort().join(',');
       get().pushSnapshot(`entity:${entityId}:${keys}`);
       const now = new Date().toISOString();
+      let normalizedPatch: Partial<EntityProfile> = patch;
+      if (Array.isArray(patch.affiliations)) {
+        normalizedPatch = {
+          ...patch,
+          ...buildAffiliationsPatch(patch.affiliations),
+        };
+      } else if (patch.affiliation !== undefined) {
+        normalizedPatch = {
+          ...patch,
+          ...buildAffiliationsPatch(
+            patch.affiliation.trim() ? [patch.affiliation.trim()] : []
+          ),
+        };
+      }
       updateActiveProject((proj) => ({
         ...proj,
         entities: proj.entities.map((e) =>
-          e.id === entityId ? { ...e, ...patch, updatedAt: now } : e
+          e.id === entityId ? { ...e, ...normalizedPatch, updatedAt: now } : e
         ),
       }));
     },
@@ -1311,10 +1343,12 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
           }
           nextNodes = nextNodes.map((n) => {
             if (n.data.kind === 'group') return n;
-            const gid = n.data.linkedGroupId;
-            if (!gid || directlyMovedIds.has(n.id)) return n;
-            const delta = groupDeltas.get(gid);
-            if (!delta) return n;
+            if (directlyMovedIds.has(n.id)) return n;
+            const gids = getNodeLinkedGroupIds(n.data);
+            if (gids.length === 0) return n;
+            const matchedGid = gids.find((gid) => groupDeltas.has(gid));
+            if (!matchedGid) return n;
+            const delta = groupDeltas.get(matchedGid)!;
             return {
               ...n,
               position: {
@@ -1325,13 +1359,27 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
           });
         }
 
-        // リンク済みカードノードのドラッグ終了時に、親枠サイズを自動フィットして崩れを防止
+        // リンク済みカードノードや枠のドラッグ終了時に、関連する親枠サイズを自動フィットして崩れを防止
         const droppedGroupIds = new Set<string>();
         for (const ch of changes) {
           if (ch.type === 'position' && ch.dragging === false) {
             const node = nextNodes.find((n) => n.id === ch.id);
-            if (node && node.data.kind !== 'group' && node.data.linkedGroupId) {
-              droppedGroupIds.add(node.data.linkedGroupId);
+            if (!node) continue;
+            if (node.data.kind === 'group') {
+              // 動かした枠に属するノードが他枠にも兼任所属している場合、他枠もフィットさせる
+              for (const member of nextNodes) {
+                if (member.data.kind === 'group') continue;
+                const gids = getNodeLinkedGroupIds(member.data);
+                if (gids.includes(node.id)) {
+                  for (const otherGid of gids) {
+                    if (otherGid !== node.id) droppedGroupIds.add(otherGid);
+                  }
+                }
+              }
+            } else {
+              for (const gid of getNodeLinkedGroupIds(node.data)) {
+                droppedGroupIds.add(gid);
+              }
             }
           }
         }
@@ -1472,6 +1520,7 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
 
       const entity = get().createEntity('character', {
         affiliation: parentEntity?.affiliation ?? '',
+        affiliations: getEntityAffiliations(parentEntity),
       });
       const newNodeId = `node_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
       const newNode: AppEcoNode = {
@@ -1662,6 +1711,26 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
     },
 
     linkNodeToGroup: (nodeId, groupId) => {
+      get().setNodeLinkedGroups(nodeId, groupId ? [groupId] : []);
+    },
+
+    toggleNodeGroupLink: (nodeId, groupId, forceLinked) => {
+      const board = get().getActiveBoard();
+      const targetNode = board.nodes.find((n) => n.id === nodeId);
+      if (!targetNode || targetNode.data.kind === 'group') return;
+
+      const current = getNodeLinkedGroupIds(targetNode.data);
+      const isLinked = current.includes(groupId);
+      const shouldLink = forceLinked !== undefined ? forceLinked : !isLinked;
+      if (shouldLink === isLinked) return;
+
+      const nextGroupIds = shouldLink
+        ? [...current, groupId]
+        : current.filter((id) => id !== groupId);
+      get().setNodeLinkedGroups(nodeId, nextGroupIds);
+    },
+
+    setNodeLinkedGroups: (nodeId, groupIds) => {
       get().pushSnapshot();
       const entityMap = new Map(
         get()
@@ -1670,17 +1739,18 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
       );
       updateActiveBoard((b) => {
         const prevNode = b.nodes.find((n) => n.id === nodeId);
-        const prevGroupId = prevNode?.data.linkedGroupId;
+        const prevGroupIds = getNodeLinkedGroupIds(prevNode?.data);
+        const patch = buildLinkedGroupPatch(groupIds);
+        const nextGroupIds = patch.linkedGroupIds ?? [];
+
         let nextNodes = b.nodes.map((n) =>
           n.id === nodeId
-            ? { ...n, data: { ...n.data, linkedGroupId: groupId || undefined } }
+            ? { ...n, data: { ...n.data, ...patch } }
             : n
         );
-        if (groupId) {
-          nextNodes = fitGroupsToLinkedNodes(nextNodes, entityMap, groupId);
-        }
-        if (prevGroupId && prevGroupId !== groupId) {
-          nextNodes = fitGroupsToLinkedNodes(nextNodes, entityMap, prevGroupId);
+        const affectedGroupIds = new Set([...prevGroupIds, ...nextGroupIds]);
+        for (const gid of affectedGroupIds) {
+          nextNodes = fitGroupsToLinkedNodes(nextNodes, entityMap, gid);
         }
         return { ...b, nodes: nextNodes };
       });
@@ -1709,10 +1779,21 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
         let nextNodes = b.nodes.map((n) => {
           if (n.data.kind === 'group') return n;
           const ent = n.data.entityId ? entityMap.get(n.data.entityId) : undefined;
-          const aff = (ent?.affiliation ?? '').trim().toLowerCase();
-          if (aff && (aff === keyword || aff.includes(keyword) || keyword.includes(aff))) {
+          const affs = getEntityAffiliations(ent).map((a) => a.toLowerCase());
+          const matched = affs.some(
+            (aff) => aff === keyword || aff.includes(keyword) || keyword.includes(aff)
+          );
+          if (matched) {
             linkedCount += 1;
-            return { ...n, data: { ...n.data, linkedGroupId: groupId } };
+            const currentIds = getNodeLinkedGroupIds(n.data);
+            if (currentIds.includes(groupId)) return n;
+            return {
+              ...n,
+              data: {
+                ...n.data,
+                ...buildLinkedGroupPatch([...currentIds, groupId]),
+              },
+            };
           }
           return n;
         });
@@ -1747,7 +1828,15 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
           const cy = n.position.y + dim.height / 2;
           if (cx >= gx1 && cx <= gx2 && cy >= gy1 && cy <= gy2) {
             captured += 1;
-            return { ...n, data: { ...n.data, linkedGroupId: groupId } };
+            const currentIds = getNodeLinkedGroupIds(n.data);
+            if (currentIds.includes(groupId)) return n;
+            return {
+              ...n,
+              data: {
+                ...n.data,
+                ...buildLinkedGroupPatch([...currentIds, groupId]),
+              },
+            };
           }
           return n;
         });
@@ -1776,11 +1865,18 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
         ...b,
         nodes: b.nodes
           .filter((n) => n.id !== nodeId)
-          .map((n) =>
-            n.data.linkedGroupId === nodeId
-              ? { ...n, data: { ...n.data, linkedGroupId: undefined } }
-              : n
-          ),
+          .map((n) => {
+            const gids = getNodeLinkedGroupIds(n.data);
+            if (!gids.includes(nodeId)) return n;
+            const remaining = gids.filter((id) => id !== nodeId);
+            return {
+              ...n,
+              data: {
+                ...n.data,
+                ...buildLinkedGroupPatch(remaining),
+              },
+            };
+          }),
         edges: b.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
       }));
       set((state) => ({

@@ -27,6 +27,7 @@ import {
 } from '../../utils/colors';
 import { useEcoMapStore } from '../../store/useEcoMapStore';
 import { matchesNodeSearch } from '../../utils/search';
+import { getEntityAffiliations } from '../../utils/affiliations';
 
 /**
  * ジェノグラム標準の人物記号（□男性 / ○女性 / ◇その他 / ?不明、本人二重枠、故人✕）
@@ -226,6 +227,11 @@ export const CharacterCardNode = memo(
           (e.source === id && e.target === connectSourceNodeId)
       );
     }, [connectMode, connectSourceNodeId, id, board.edges]);
+
+    const entityAffiliations = useMemo(
+      () => getEntityAffiliations(entity),
+      [entity]
+    );
 
     // 検索・フィルタ一致判定
     const hasActiveFilter =
@@ -483,15 +489,20 @@ export const CharacterCardNode = memo(
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            {entity?.affiliation && !isMinimized && (
+            {entityAffiliations.length > 0 && !isMinimized && (
               <span
-                className={`inline-flex max-w-[105px] items-center gap-1 truncate rounded-full px-2 py-0.5 text-[10px] font-medium border ${
+                className={`inline-flex max-w-[116px] items-center gap-1 truncate rounded-full px-2 py-0.5 text-[10px] font-medium border ${
                   isLight ? 'border-black/10' : 'border-white/10'
                 } ${badgeBg} ${badgeText}`}
-                title={`${project.affiliationLabel}: ${entity.affiliation}`}
+                title={`${project.affiliationLabel}: ${entityAffiliations.join(' / ')}`}
               >
                 <Shield className="h-2.5 w-2.5 shrink-0" />
-                <span className="truncate">{entity.affiliation}</span>
+                <span className="truncate">{entityAffiliations[0]}</span>
+                {entityAffiliations.length > 1 && (
+                  <span className="shrink-0 font-bold opacity-85">
+                    +{entityAffiliations.length - 1}
+                  </span>
+                )}
               </span>
             )}
 
@@ -703,6 +714,23 @@ export const CharacterCardNode = memo(
                   )}
                 </div>
               </div>
+
+              {/* 複数陣営に所属している場合は全所属バッジをカード内にも表示 */}
+              {entityAffiliations.length >= 2 && (
+                <div className="flex flex-wrap gap-1">
+                  {entityAffiliations.map((aff) => (
+                    <span
+                      key={aff}
+                      className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
+                        isLight ? 'border-black/10' : 'border-white/10'
+                      } ${badgeBg} ${badgeText}`}
+                    >
+                      <Shield className="h-2.5 w-2.5 shrink-0" />
+                      <span className="truncate max-w-[115px]">{aff}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
 
               {/* 年齢・種族・性別・世代などのクイックメタ */}
               {(entity?.ageOrSpec || entity?.genderOrType || generationMeta) && (

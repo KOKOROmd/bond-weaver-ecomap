@@ -15,8 +15,14 @@ import {
   Layers,
   Info,
   Zap,
+  Shield,
 } from 'lucide-react';
 import { useEcoMapStore } from '../../store/useEcoMapStore';
+import {
+  formatEntityAffiliations,
+  getEntityAffiliations,
+  getNodeLinkedGroupIds,
+} from '../../utils/affiliations';
 import {
   ACCENT_COLORS,
   ECO_NODE_KIND_META,
@@ -112,7 +118,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
   const updateEntity = useEcoMapStore((s) => s.updateEntity);
   const updateNodeData = useEcoMapStore((s) => s.updateNodeData);
-  const linkNodeToGroup = useEcoMapStore((s) => s.linkNodeToGroup);
+  const toggleNodeGroupLink = useEcoMapStore((s) => s.toggleNodeGroupLink);
   const autoLinkGroupByAffiliation = useEcoMapStore(
     (s) => s.autoLinkGroupByAffiliation
   );
@@ -142,6 +148,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const [quickRelType, setQuickRelType] = useState<RelationType>('trust');
   const [quickRelLabel, setQuickRelLabel] = useState('');
   const [tagInput, setTagInput] = useState('');
+  const [affiliationInput, setAffiliationInput] = useState('');
 
   const entityMap = useMemo(
     () => new Map(project.entities.map((e) => [e.id, e])),
@@ -168,10 +175,18 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const affiliationSuggestions = useMemo(() => {
     const s = new Set<string>();
     for (const e of project.entities) {
-      if (e.affiliation.trim()) s.add(e.affiliation.trim());
+      for (const aff of getEntityAffiliations(e)) {
+        s.add(aff);
+      }
     }
-    return Array.from(s);
-  }, [project.entities]);
+    for (const n of board.nodes) {
+      if (n.data.kind === 'group') {
+        const tag = n.data.affiliationTag?.trim();
+        if (tag) s.add(tag);
+      }
+    }
+    return Array.from(s).sort((a, b) => a.localeCompare(b, 'ja'));
+  }, [project.entities, board.nodes]);
 
   const panelClass = `${palette.panelBorderClass} ${palette.panelBgClass}`;
   const borderCls = palette.panelBorderClass;
@@ -564,8 +579,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   // ===== 2. グループ枠（group）選択時 =====
   if (selectedNode && selectedNode.data.kind === 'group') {
     const allCardNodes = board.nodes.filter((n) => n.data.kind !== 'group');
-    const linkedNodes = allCardNodes.filter(
-      (n) => n.data.linkedGroupId === selectedNode.id
+    const linkedNodes = allCardNodes.filter((n) =>
+      getNodeLinkedGroupIds(n.data).includes(selectedNode.id)
     );
 
     return (
@@ -682,7 +697,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
 
             <p className="text-[10.5px] leading-snug text-slate-400">
-              リンクしたノードは、枠のドラッグ移動や自動整列（放射・円形・陣営別）を行っても一緒にまとまって動き、枠が崩れません。
+              リンクしたノードは、枠のドラッグ移動や自動整列（放射・円形・陣営別）を行っても一緒にまとまって動き、枠が崩れません。1人の人物を複数の枠に同時リンクすることもできます。
             </p>
 
             <div className="grid grid-cols-1 gap-1.5">
@@ -704,14 +719,15 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
             <div className="max-h-52 overflow-y-auto space-y-1 pt-1">
               {allCardNodes.map((n) => {
-                const isLinked = n.data.linkedGroupId === selectedNode.id;
+                const nodeGroupIds = getNodeLinkedGroupIds(n.data);
+                const isLinked = nodeGroupIds.includes(selectedNode.id);
                 const ent = n.data.entityId
                   ? entityMap.get(n.data.entityId)
                   : undefined;
-                const otherGroup =
-                  n.data.linkedGroupId && n.data.linkedGroupId !== selectedNode.id
-                    ? board.nodes.find((g) => g.id === n.data.linkedGroupId)
-                    : undefined;
+                const otherGroups = nodeGroupIds
+                  .filter((gid) => gid !== selectedNode.id)
+                  .map((gid) => board.nodes.find((g) => g.id === gid))
+                  .filter((g): g is NonNullable<typeof g> => Boolean(g));
                 return (
                   <label
                     key={n.id}
@@ -726,9 +742,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                         type="checkbox"
                         checked={isLinked}
                         onChange={(e) =>
-                          linkNodeToGroup(
+                          toggleNodeGroupLink(
                             n.id,
-                            e.target.checked ? selectedNode.id : undefined
+                            selectedNode.id,
+                            e.target.checked
                           )
                         }
                       />
@@ -737,8 +754,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                           {ent?.name ?? n.data.title ?? '（無題）'}
                         </div>
                         <div className="truncate text-[10px] text-slate-400">
-                          {ent?.affiliation || '所属なし'}
-                          {otherGroup ? `（他枠: ${otherGroup.data.title}）` : ''}
+                          {formatEntityAffiliations(ent, '・') || '所属なし'}
+                          {otherGroups.length > 0
+                            ? `（他枠: ${otherGroups
+                                .map((g) => g.data.title || '無題')
+                                .join(', ')}）`
+                            : ''}
                         </div>
                       </div>
                     </div>
@@ -783,6 +804,31 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       }
       setTagInput('');
     };
+
+    const currentAffiliations = getEntityAffiliations(selectedEntity);
+    const availableAffiliationChoices = affiliationSuggestions.filter(
+      (a) => !currentAffiliations.includes(a)
+    );
+    const handleAddAffiliation = (raw?: string) => {
+      const value = (raw ?? affiliationInput).trim();
+      if (!value) return;
+      if (!currentAffiliations.includes(value)) {
+        updateEntity(selectedEntity.id, {
+          affiliations: [...currentAffiliations, value],
+        });
+      }
+      if (raw === undefined) {
+        setAffiliationInput('');
+      }
+    };
+    const handleRemoveAffiliation = (target: string) => {
+      updateEntity(selectedEntity.id, {
+        affiliations: currentAffiliations.filter((a) => a !== target),
+      });
+    };
+
+    const boardGroupNodes = board.nodes.filter((n) => n.data.kind === 'group');
+    const selectedNodeGroupIds = getNodeLinkedGroupIds(selectedNode.data);
 
     return (
       <aside className={`flex h-full w-80 shrink-0 flex-col border-l transition-colors ${panelClass}`}>
@@ -1007,42 +1053,106 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1">
+            {/* 複数所属 / 陣営管理 */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
                 <label className="text-[11px] font-bold text-slate-400">
-                  {project.affiliationLabel}
+                  {project.affiliationLabel}（複数所属可）
                 </label>
+                {currentAffiliations.length > 0 && (
+                  <span className="text-[10px] text-slate-400">
+                    {currentAffiliations.length}件
+                  </span>
+                )}
+              </div>
+
+              {currentAffiliations.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {currentAffiliations.map((aff) => (
+                    <span
+                      key={aff}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
+                        isLight
+                          ? 'border-sky-300 bg-sky-50 text-sky-800'
+                          : 'border-sky-500/40 bg-sky-500/15 text-sky-200'
+                      }`}
+                    >
+                      <Shield className="h-2.5 w-2.5 shrink-0" />
+                      <span>{aff}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveAffiliation(aff)}
+                        title={`「${aff}」から外す`}
+                        className="rounded-full p-0.5 hover:bg-black/15"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex gap-1">
                 <input
                   type="text"
                   list="ecomap-affiliations"
-                  value={selectedEntity.affiliation}
-                  onChange={(e) =>
-                    updateEntity(selectedEntity.id, { affiliation: e.target.value })
-                  }
-                  placeholder="例: 王立騎士団"
-                  className={`w-full rounded-lg border px-2 py-1.5 outline-none ${inputCls}`}
+                  value={affiliationInput}
+                  onChange={(e) => setAffiliationInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddAffiliation();
+                    }
+                  }}
+                  placeholder="陣営・所属を追加してEnter（例: 王立騎士団）"
+                  className={`flex-1 rounded-lg border px-2 py-1 text-[11px] outline-none ${inputCls}`}
                 />
-                <datalist id="ecomap-affiliations">
-                  {affiliationSuggestions.map((a) => (
-                    <option key={a} value={a} />
-                  ))}
-                </datalist>
+                <button
+                  type="button"
+                  onClick={() => handleAddAffiliation()}
+                  title="所属・陣営を追加"
+                  className="rounded-lg bg-slate-700 px-2 py-1 text-white hover:bg-indigo-600 transition"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
               </div>
+              <datalist id="ecomap-affiliations">
+                {affiliationSuggestions.map((a) => (
+                  <option key={a} value={a} />
+                ))}
+              </datalist>
 
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-400">
-                  {project.roleLabel}
-                </label>
-                <input
-                  type="text"
-                  value={selectedEntity.role}
-                  onChange={(e) =>
-                    updateEntity(selectedEntity.id, { role: e.target.value })
-                  }
-                  placeholder="例: 主人公 / 副長"
-                  className={`w-full rounded-lg border px-2 py-1.5 outline-none ${inputCls}`}
-                />
-              </div>
+              {availableAffiliationChoices.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  <span className="text-[10px] text-slate-400">候補:</span>
+                  {availableAffiliationChoices.slice(0, 8).map((aff) => (
+                    <button
+                      key={aff}
+                      type="button"
+                      onClick={() => handleAddAffiliation(aff)}
+                      className={`inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[10px] transition ${borderCls} hover:border-sky-400 hover:text-sky-400`}
+                    >
+                      <Plus className="h-2.5 w-2.5" />
+                      {aff}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-400">
+                {project.roleLabel}
+              </label>
+              <input
+                type="text"
+                value={selectedEntity.role}
+                onChange={(e) =>
+                  updateEntity(selectedEntity.id, { role: e.target.value })
+                }
+                placeholder="例: 主人公 / 副長"
+                className={`w-full rounded-lg border px-2 py-1.5 outline-none ${inputCls}`}
+              />
             </div>
 
             <div className="grid grid-cols-2 gap-2">
@@ -1258,26 +1368,53 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               このマップ（{board.name}）固有の設定
             </div>
 
-            <div className="space-y-1">
-              <label className="text-[10.5px] text-slate-400">
-                リンクする陣営・エリア枠（整列時も追従）
-              </label>
-              <select
-                value={selectedNode.data.linkedGroupId ?? ''}
-                onChange={(e) =>
-                  linkNodeToGroup(selectedNode.id, e.target.value || undefined)
-                }
-                className={`w-full rounded-lg border px-2 py-1 text-[11px] outline-none ${inputCls}`}
-              >
-                <option value="">（枠にリンクしない）</option>
-                {board.nodes
-                  .filter((n) => n.data.kind === 'group')
-                  .map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.data.title || '無題の枠'}
-                    </option>
-                  ))}
-              </select>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[10.5px] text-slate-400">
+                  リンクする陣営・エリア枠（複数選択可・整列時も追従）
+                </label>
+                {selectedNodeGroupIds.length > 0 && (
+                  <span className="text-[10px] font-semibold text-indigo-400">
+                    {selectedNodeGroupIds.length}枠
+                  </span>
+                )}
+              </div>
+              {boardGroupNodes.length === 0 ? (
+                <div className="text-[10.5px] text-slate-500">
+                  このマップに陣営・エリア枠がありません。
+                </div>
+              ) : (
+                <div className="max-h-36 overflow-y-auto space-y-1">
+                  {boardGroupNodes.map((g) => {
+                    const checked = selectedNodeGroupIds.includes(g.id);
+                    return (
+                      <label
+                        key={g.id}
+                        className={`flex items-center gap-2 rounded-lg border px-2 py-1 cursor-pointer transition ${
+                          checked
+                            ? 'border-indigo-500/60 bg-indigo-500/10'
+                            : `${borderCls} hover:border-slate-500`
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            toggleNodeGroupLink(
+                              selectedNode.id,
+                              g.id,
+                              e.target.checked
+                            )
+                          }
+                        />
+                        <span className="truncate text-[11px] font-medium">
+                          {g.data.title || '無題の枠'}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="space-y-1">

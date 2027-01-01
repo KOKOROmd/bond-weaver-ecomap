@@ -4,6 +4,18 @@ import type {
   EcoLayoutMode,
   EntityProfile,
 } from '../types/ecomap';
+import {
+  getEntityAffiliations,
+  getNodeLinkedGroupIds,
+  getPrimaryAffiliation,
+} from './affiliations';
+
+function getPrimaryValidGroupId(
+  node: AppEcoNode,
+  groupNodeMap: Map<string, AppEcoNode>
+): string | undefined {
+  return getNodeLinkedGroupIds(node.data).find((gid) => groupNodeMap.has(gid));
+}
 
 const GROUP_PAD_X = 20;
 const GROUP_PAD_BOTTOM = 20;
@@ -75,6 +87,7 @@ export function getEcoNodeDimensions(
 
   const entity = data.entityId ? entityMap.get(data.entityId) : undefined;
   let estHeight = 158;
+  if (getEntityAffiliations(entity).length >= 2) estHeight += 28;
   if (entity?.ageOrSpec || entity?.genderOrType) estHeight += 30;
   if (entity?.tagline) estHeight += 42;
   if (data.statusNote) estHeight += 46;
@@ -224,11 +237,13 @@ export function fitGroupsToLinkedNodes(
 ): AppEcoNode[] {
   const membersByGroup = new Map<string, AppEcoNode[]>();
   for (const n of nodes) {
-    if (n.data.kind !== 'group' && n.data.linkedGroupId) {
-      if (!membersByGroup.has(n.data.linkedGroupId)) {
-        membersByGroup.set(n.data.linkedGroupId, []);
+    if (n.data.kind !== 'group') {
+      for (const gid of getNodeLinkedGroupIds(n.data)) {
+        if (!membersByGroup.has(gid)) {
+          membersByGroup.set(gid, []);
+        }
+        membersByGroup.get(gid)!.push(n);
       }
-      membersByGroup.get(n.data.linkedGroupId)!.push(n);
     }
   }
 
@@ -400,8 +415,8 @@ function buildGroupClusters(
   const ungrouped: AppEcoNode[] = [];
 
   for (const n of cardNodes) {
-    const gid = n.data.linkedGroupId;
-    if (gid && groupNodeMap.has(gid)) {
+    const gid = getPrimaryValidGroupId(n, groupNodeMap);
+    if (gid) {
       if (!membersByGroup.has(gid)) membersByGroup.set(gid, []);
       membersByGroup.get(gid)!.push(n);
     } else {
@@ -911,7 +926,7 @@ function resolveRadialOverlaps(
   }
 
   const focusNode = findRadialFocusNode(cardNodes, edges, focusNodeId);
-  const focusGroupId = focusNode.data.linkedGroupId;
+  const focusGroupId = getPrimaryValidGroupId(focusNode, groupNodeMap);
   const pinnedNodeIds = new Set<string>([focusNode.id]);
 
   const posMap = new Map<string, { x: number; y: number }>(
@@ -925,8 +940,8 @@ function resolveRadialOverlaps(
   const membersByGroup = new Map<string, AppEcoNode[]>();
   const ungrouped: AppEcoNode[] = [];
   for (const n of cardNodes) {
-    const gid = n.data.linkedGroupId;
-    if (gid && groupNodeMap.has(gid) && gid !== focusGroupId) {
+    const gid = getPrimaryValidGroupId(n, groupNodeMap);
+    if (gid && gid !== focusGroupId) {
       if (!membersByGroup.has(gid)) membersByGroup.set(gid, []);
       membersByGroup.get(gid)!.push(n);
     } else {
@@ -1100,8 +1115,8 @@ function resolveCircleOverlaps(
   const membersByGroup = new Map<string, AppEcoNode[]>();
   const ungrouped: AppEcoNode[] = [];
   for (const n of cardNodes) {
-    const gid = n.data.linkedGroupId;
-    if (gid && groupNodeMap.has(gid)) {
+    const gid = getPrimaryValidGroupId(n, groupNodeMap);
+    if (gid) {
       if (!membersByGroup.has(gid)) membersByGroup.set(gid, []);
       membersByGroup.get(gid)!.push(n);
     } else {
@@ -1226,8 +1241,8 @@ function resolveAffiliationOverlaps(
   const nodeToCol = new Map<string, string>();
 
   for (const n of cardNodes) {
-    const gid = n.data.linkedGroupId;
-    if (gid && groupNodeMap.has(gid)) {
+    const gid = getPrimaryValidGroupId(n, groupNodeMap);
+    if (gid) {
       const colId = `grp_${gid}`;
       if (!columnsMap.has(colId)) {
         columnsMap.set(colId, { id: colId, groupId: gid, members: [] });
@@ -1236,7 +1251,7 @@ function resolveAffiliationOverlaps(
       nodeToCol.set(n.id, colId);
     } else {
       const ent = n.data.entityId ? entityMap.get(n.data.entityId) : undefined;
-      const aff = ent?.affiliation?.trim() || '未分類・個人';
+      const aff = getPrimaryAffiliation(ent) || '未分類・個人';
       const colId = `aff_${aff}`;
       if (!columnsMap.has(colId)) {
         columnsMap.set(colId, { id: colId, groupId: null, members: [] });
@@ -1376,8 +1391,8 @@ function resolveFreeOverlaps(
   const membersByGroup = new Map<string, AppEcoNode[]>();
   const ungrouped: AppEcoNode[] = [];
   for (const n of cardNodes) {
-    const gid = n.data.linkedGroupId;
-    if (gid && groupNodeMap.has(gid)) {
+    const gid = getPrimaryValidGroupId(n, groupNodeMap);
+    if (gid) {
       if (!membersByGroup.has(gid)) membersByGroup.set(gid, []);
       membersByGroup.get(gid)!.push(n);
     } else {
@@ -2049,10 +2064,15 @@ export function computeRadialEcoLayout(
   }
 
   // 中心人物と同じグループ枠のメンバーを分離して中心の上側にコンパクトに配置
-  const focusGroupId = focusNode.data.linkedGroupId;
+  const groupNodeMap = new Map(
+    nodes.filter((n) => n.data.kind === 'group').map((n) => [n.id, n])
+  );
+  const focusGroupId = getPrimaryValidGroupId(focusNode, groupNodeMap);
   const sameGroupMembers = focusGroupId
     ? cardNodes.filter(
-        (n) => n.id !== focusNode.id && n.data.linkedGroupId === focusGroupId
+        (n) =>
+          n.id !== focusNode.id &&
+          getPrimaryValidGroupId(n, groupNodeMap) === focusGroupId
       )
     : [];
   const sameGroupMemberIds = new Set(sameGroupMembers.map((m) => m.id));
@@ -2401,13 +2421,13 @@ export function computeAffiliationGridLayout(
   const ungroupedByAff = new Map<string, AppEcoNode[]>();
 
   for (const n of cardNodes) {
-    const gid = n.data.linkedGroupId;
-    if (gid && groupNodeMap.has(gid)) {
+    const gid = getPrimaryValidGroupId(n, groupNodeMap);
+    if (gid) {
       if (!membersByGroup.has(gid)) membersByGroup.set(gid, []);
       membersByGroup.get(gid)!.push(n);
     } else {
       const ent = n.data.entityId ? entityMap.get(n.data.entityId) : undefined;
-      const key = ent?.affiliation?.trim() || '未分類・個人';
+      const key = getPrimaryAffiliation(ent) || '未分類・個人';
       if (!ungroupedByAff.has(key)) ungroupedByAff.set(key, []);
       ungroupedByAff.get(key)!.push(n);
     }

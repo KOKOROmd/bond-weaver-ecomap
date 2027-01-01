@@ -45,6 +45,7 @@ import {
   UI_THEMES,
 } from '../../utils/colors';
 import { collectSearchMatches } from '../../utils/search';
+import { getEntityAffiliations } from '../../utils/affiliations';
 
 interface TopToolbarProps {
   onToggleLeft: () => void;
@@ -212,7 +213,9 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   const affiliations = useMemo(() => {
     const set = new Set<string>();
     for (const e of project.entities) {
-      if (e.affiliation.trim()) set.add(e.affiliation.trim());
+      for (const aff of getEntityAffiliations(e)) {
+        set.add(aff);
+      }
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'ja'));
   }, [project.entities]);

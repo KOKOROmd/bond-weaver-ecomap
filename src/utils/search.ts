@@ -6,6 +6,7 @@ import type {
   EntityProfile,
 } from '../types/ecomap';
 import { GENOGRAM_EDGE_STYLE_META, RELATION_TYPE_META } from './colors';
+import { getEntityAffiliations } from './affiliations';
 
 export interface SearchMatchItem {
   type: 'node' | 'edge';
@@ -23,6 +24,7 @@ export function matchesNodeSearch(
   if (node.data.kind === 'group') return false;
   const effectiveKind = entity?.kind ?? node.data.kind;
   const displayName = entity?.name ?? node.data.title ?? '（無題）';
+  const entityAffiliations = getEntityAffiliations(entity);
 
   if (searchQuery.trim()) {
     const q = searchQuery.trim().toLowerCase();
@@ -34,7 +36,7 @@ export function matchesNodeSearch(
       displayName,
       entity?.ruby ?? '',
       entity?.role ?? '',
-      entity?.affiliation ?? '',
+      entityAffiliations.join(' '),
       entity?.tagline ?? '',
       entity?.bio ?? '',
       (entity?.tags ?? []).join(' '),
@@ -46,7 +48,7 @@ export function matchesNodeSearch(
     if (!haystack.includes(q)) return false;
   }
 
-  if (filterAffiliation && (entity?.affiliation ?? '') !== filterAffiliation) {
+  if (filterAffiliation && !entityAffiliations.includes(filterAffiliation)) {
     return false;
   }
 

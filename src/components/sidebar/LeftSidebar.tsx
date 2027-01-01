@@ -19,6 +19,10 @@ import { useEcoMapStore } from '../../store/useEcoMapStore';
 import { ACCENT_COLORS, ECO_NODE_KIND_META, UI_THEMES } from '../../utils/colors';
 import { ECO_PRESET_META } from '../../data/presets';
 import { parseImportedProjectJson } from '../../utils/exporters';
+import {
+  formatEntityAffiliations,
+  getEntityAffiliations,
+} from '../../utils/affiliations';
 import type { AccentColor, EcoProjectPreset } from '../../types/ecomap';
 
 interface LeftSidebarProps {
@@ -117,7 +121,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ onOpenMatrix }) => {
     return project.entities.filter((e) => {
       if (unplacedOnly && placedEntityIds.has(e.id)) return false;
       if (!q) return true;
-      return [e.name, e.ruby, e.role, e.affiliation, e.tagline, e.tags.join(' ')]
+      return [
+        e.name,
+        e.ruby,
+        e.role,
+        getEntityAffiliations(e).join(' '),
+        e.tagline,
+        e.tags.join(' '),
+      ]
         .join(' ')
         .toLowerCase()
         .includes(q);
@@ -567,7 +578,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ onOpenMatrix }) => {
                     </div>
                     <div className="truncate text-[10px] text-slate-400">
                       {kindMeta.shortLabel}
-                      {entity.affiliation ? ` ・ ${entity.affiliation}` : ''}
+                      {formatEntityAffiliations(entity, '・')
+                        ? ` ・ ${formatEntityAffiliations(entity, '・')}`
+                        : ''}
                       {entity.role ? ` / ${entity.role}` : ''}
                     </div>
                   </div>

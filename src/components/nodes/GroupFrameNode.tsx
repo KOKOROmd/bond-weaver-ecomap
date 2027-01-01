@@ -3,6 +3,7 @@ import { NodeResizer, type NodeProps } from '@xyflow/react';
 import { Layers, Shield, Link2, Maximize } from 'lucide-react';
 import type { AppEcoNode } from '../../types/ecomap';
 import { ACCENT_COLORS, UI_THEMES } from '../../utils/colors';
+import { getNodeLinkedGroupIds } from '../../utils/affiliations';
 import { useEcoMapStore } from '../../store/useEcoMapStore';
 
 export const GroupFrameNode = memo(
@@ -26,7 +27,9 @@ export const GroupFrameNode = memo(
     const linkedCount = useMemo(
       () =>
         board.nodes.filter(
-          (n) => n.data.kind !== 'group' && n.data.linkedGroupId === id
+          (n) =>
+            n.data.kind !== 'group' &&
+            getNodeLinkedGroupIds(n.data).includes(id)
         ).length,
       [board.nodes, id]
     );

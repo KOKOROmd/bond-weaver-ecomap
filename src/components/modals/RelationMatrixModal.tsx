@@ -7,6 +7,7 @@ import {
   RELATION_TYPE_META,
   UI_THEMES,
 } from '../../utils/colors';
+import { formatEntityAffiliations } from '../../utils/affiliations';
 
 interface RelationMatrixModalProps {
   onClose: () => void;
@@ -336,7 +337,11 @@ export const RelationMatrixModal: React.FC<RelationMatrixModalProps> = ({
                             </span>
                           </div>
                           <div className="truncate text-[11px] text-slate-400">
-                            {[ent.affiliation, ent.role, ent.ageOrSpec]
+                            {[
+                              formatEntityAffiliations(ent, '・'),
+                              ent.role,
+                              ent.ageOrSpec,
+                            ]
                               .filter(Boolean)
                               .join(' / ')}
                           </div>
