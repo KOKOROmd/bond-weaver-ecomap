@@ -99,6 +99,9 @@ export interface EcoNodeData extends Record<string, unknown> {
   groupHeight?: number;
   groupSubtitle?: string;
   affiliationTag?: string;
+  groupShape?: 'rect' | 'circle'; // 四角枠 / 円形（同居世帯枠）
+  groupCollapsed?: boolean;       // グループ折りたたみ（集約エッジ表示）
+  isKeyPerson?: boolean;          // キーパーソン二重枠表示
 }
 
 export type AppEcoNode = Node<EcoNodeData>;
@@ -123,6 +126,8 @@ export type RelationDirection =
 
 export type RelationCurveStyle = 'bezier' | 'smoothstep' | 'straight';
 
+export type EnergyFlowDirection = 'none' | 'to_target' | 'to_source' | 'both';
+
 export interface EcoEdgeData extends Record<string, unknown> {
   relationType: RelationType;
   direction: RelationDirection;
@@ -135,12 +140,13 @@ export interface EcoEdgeData extends Record<string, unknown> {
   dashed?: boolean;
   zigzag?: boolean;          // ギザギザ線（緊張・葛藤・対立表現）
   genogramStyle?: GenogramEdgeStyle; // ジェノグラム関係記号（婚姻/離婚/別居/親子/親密/癒着/断絶）
+  energyFlow?: EnergyFlowDirection;  // Ann Hartman式 エネルギー・資源の流れ矢印
   animated?: boolean;
 }
 
 export type AppEcoEdge = Edge<EcoEdgeData>;
 
-export type EcoLayoutMode = 'free' | 'radial' | 'circle' | 'affiliation' | 'genogram';
+export type EcoLayoutMode = 'free' | 'radial' | 'circle' | 'affiliation' | 'genogram' | 'force';
 
 /**
  * 1つのエコマップ（相関図ボード）

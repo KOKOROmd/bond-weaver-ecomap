@@ -36,6 +36,7 @@ import {
 import {
   computeAffiliationGridLayout,
   computeCircleEcoLayout,
+  computeForceEcoLayout,
   computeGenogramLayout,
   computeRadialEcoLayout,
   DEFAULT_OVERLAP_PADDING,
@@ -43,10 +44,12 @@ import {
   getEcoNodeDimensions,
   resolveEcoNodeOverlaps,
 } from '../utils/autoLayout';
+import type { ParsedQuickImport } from '../utils/formats';
 
 const STORAGE_KEY = 'bondweaver_projects_v1';
 const ACTIVE_PROJECT_KEY = 'bondweaver_active_project_id_v1';
 const UI_THEME_KEY = 'bondweaver_ui_theme_v1';
+const SKETCH_STYLE_KEY = 'bondweaver_sketch_style_v1';
 
 interface BoardSnapshot {
   boardId: string;
@@ -69,15 +72,18 @@ interface StoredState {
   projects: EcoMapProject[];
   activeProjectId: string;
   uiTheme: UiThemeMode;
+  sketchStyle: boolean;
 }
 
 function loadInitialState(): StoredState {
   let uiTheme: UiThemeMode = 'dark';
+  let sketchStyle = false;
   try {
     const savedTheme = localStorage.getItem(UI_THEME_KEY) as UiThemeMode | null;
     if (savedTheme === 'light' || savedTheme === 'paper' || savedTheme === 'dark') {
       uiTheme = savedTheme;
     }
+    sketchStyle = localStorage.getItem(SKETCH_STYLE_KEY) === 'true';
   } catch {
     // ignore
   }
@@ -90,7 +96,7 @@ function loadInitialState(): StoredState {
         const savedActive = localStorage.getItem(ACTIVE_PROJECT_KEY);
         const validActive =
           parsed.find((p) => p.id === savedActive)?.id ?? parsed[0].id;
-        return { projects: parsed, activeProjectId: validActive, uiTheme };
+        return { projects: parsed, activeProjectId: validActive, uiTheme, sketchStyle };
       }
     }
   } catch (e) {
@@ -98,7 +104,7 @@ function loadInitialState(): StoredState {
   }
 
   const sample = createSampleEcoProject();
-  return { projects: [sample], activeProjectId: sample.id, uiTheme };
+  return { projects: [sample], activeProjectId: sample.id, uiTheme, sketchStyle };
 }
 
 function persistProjects(
@@ -184,10 +190,15 @@ export interface EcoMapStoreState {
   past: BoardSnapshot[];
   future: BoardSnapshot[];
 
-  // Search & Filter
+  // Search & Filter & Analysis Views
   searchQuery: string;
   filterAffiliation: string;
   filterKind: EcoNodeKind | '';
+  filterRelationType: RelationType | '';
+  filterMinStrength: number;
+  focusHopDepth: 1 | 2;
+  sketchStyle: boolean;
+  diffCompareBoardId: string | null;
 
   // Getters
   getActiveProject: () => EcoMapProject;
@@ -290,10 +301,15 @@ export interface EcoMapStoreState {
   disconnectBetweenNodes: (nodeA: string, nodeB: string) => void;
   disconnectAllNodeEdges: (nodeId: string) => void;
 
-  // Filter
+  // Filter & Views
   setSearchQuery: (q: string) => void;
   setFilterAffiliation: (aff: string) => void;
   setFilterKind: (kind: EcoNodeKind | '') => void;
+  setFilterRelationType: (rt: RelationType | '') => void;
+  setFilterMinStrength: (minStrength: number) => void;
+  setFocusHopDepth: (depth: 1 | 2) => void;
+  setSketchStyle: (enabled: boolean) => void;
+  setDiffCompareBoardId: (boardId: string | null) => void;
 
   // History
   pushSnapshot: (coalesceKey?: string) => void;
@@ -317,6 +333,18 @@ export interface EcoMapStoreState {
     relationType?: RelationType,
     label?: string
   ) => void;
+  addFamilyRelative: (
+    sourceNodeId: string,
+    relation: 'parent' | 'spouse' | 'child'
+  ) => string | null;
+  toggleGroupCollapsed: (groupNodeId: string) => void;
+  importParsedQuickData: (
+    parsed: ParsedQuickImport,
+    options?: {
+      autoLayout?: 'force' | 'genogram' | 'affiliation' | 'none';
+      createAffiliationGroups?: boolean;
+    }
+  ) => { addedNodes: number; addedEdges: number };
   addGroupFrameBatch: (params: {
     titles: string[];
     orientation: 'horizontal' | 'vertical';
@@ -346,7 +374,7 @@ export interface EcoMapStoreState {
 
   // Auto layouts & Multi-select batch actions
   autoLayoutActiveBoard: (
-    mode: 'radial' | 'circle' | 'affiliation' | 'genogram'
+    mode: 'radial' | 'circle' | 'affiliation' | 'genogram' | 'force'
   ) => void;
   resolveOverlapsActiveBoard: () => void;
   alignSelectedNodes: (nodeIds: string[], mode: MultiAlignMode) => void;
@@ -417,6 +445,11 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
     projects: initial.projects,
     activeProjectId: initial.activeProjectId,
     uiTheme: initial.uiTheme,
+    sketchStyle: initial.sketchStyle,
+    filterRelationType: '',
+    filterMinStrength: 1,
+    focusHopDepth: 1,
+    diffCompareBoardId: null,
     selectedNodeId: null,
     selectedEdgeId: null,
     hoveredNodeId: null,
@@ -1972,6 +2005,8 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
         nextNodes = computeCircleEcoLayout(board.nodes, board.edges, entityMap);
       } else if (mode === 'genogram') {
         nextNodes = computeGenogramLayout(board.nodes, board.edges, entityMap);
+      } else if (mode === 'force') {
+        nextNodes = computeForceEcoLayout(board.nodes, board.edges, entityMap);
       } else {
         nextNodes = computeAffiliationGridLayout(
           board.nodes,
@@ -2193,6 +2228,328 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
         ),
       }));
       set({ selectedNodeId: null, selectedEdgeId: null });
+    },
+
+    setFilterRelationType: (rt) => set({ filterRelationType: rt }),
+    setFilterMinStrength: (minStrength) =>
+      set({ filterMinStrength: Math.max(1, Math.min(5, Math.round(minStrength))) }),
+    setFocusHopDepth: (depth) => set({ focusHopDepth: depth }),
+    setSketchStyle: (enabled) => {
+      try {
+        localStorage.setItem(SKETCH_STYLE_KEY, String(enabled));
+      } catch {
+        // ignore
+      }
+      set({ sketchStyle: enabled });
+    },
+    setDiffCompareBoardId: (boardId) => set({ diffCompareBoardId: boardId }),
+
+    toggleGroupCollapsed: (groupNodeId) => {
+      get().pushSnapshot();
+      updateActiveBoard((b) => ({
+        ...b,
+        nodes: b.nodes.map((n) =>
+          n.id === groupNodeId && n.data.kind === 'group'
+            ? {
+                ...n,
+                data: {
+                  ...n.data,
+                  groupCollapsed: !n.data.groupCollapsed,
+                },
+              }
+            : n
+        ),
+      }));
+    },
+
+    addFamilyRelative: (sourceNodeId, relation) => {
+      const proj = get().getActiveProject();
+      const board = get().getActiveBoard();
+      const srcNode = board.nodes.find((n) => n.id === sourceNodeId);
+      if (!srcNode || srcNode.data.kind === 'group') return null;
+      const srcEnt = srcNode.data.entityId
+        ? proj.entities.find((e) => e.id === srcNode.data.entityId)
+        : undefined;
+      const baseGen = srcEnt?.generation ?? 0;
+
+      const nextGen =
+        relation === 'parent'
+          ? Math.max(-2, baseGen - 1)
+          : relation === 'child'
+          ? Math.min(2, baseGen + 1)
+          : baseGen;
+
+      const defaultName =
+        relation === 'parent'
+          ? `${srcEnt?.name ?? '人物'}の親`
+          : relation === 'spouse'
+          ? `${srcEnt?.name ?? '人物'}の配偶者`
+          : `${srcEnt?.name ?? '人物'}の子`;
+
+      const pos =
+        relation === 'parent'
+          ? { x: srcNode.position.x, y: srcNode.position.y - 240 }
+          : relation === 'spouse'
+          ? { x: srcNode.position.x + 340, y: srcNode.position.y }
+          : { x: srcNode.position.x, y: srcNode.position.y + 240 };
+
+      const newNodeId = get().addNodeWithNewEntity('character', pos, {
+        name: defaultName,
+        role:
+          relation === 'parent'
+            ? '親'
+            : relation === 'spouse'
+            ? '配偶者'
+            : '子',
+        generation: nextGen,
+        genogramGender:
+          relation === 'spouse'
+            ? srcEnt?.genogramGender === 'male'
+              ? 'female'
+              : srcEnt?.genogramGender === 'female'
+              ? 'male'
+              : 'unknown'
+            : 'unknown',
+        affiliation: srcEnt?.affiliation ?? '',
+        affiliations: srcEnt?.affiliations,
+      });
+
+      if (relation === 'parent') {
+        get().connectNodesDirect(newNodeId, sourceNodeId, {
+          relationType: 'family',
+          direction: 'unidirectional',
+          label: '親子',
+          strength: 4,
+          genogramStyle: 'parent_child',
+          curveStyle: 'smoothstep',
+        });
+      } else if (relation === 'spouse') {
+        get().connectNodesDirect(sourceNodeId, newNodeId, {
+          relationType: 'family',
+          direction: 'undirected',
+          label: '婚姻',
+          strength: 4,
+          genogramStyle: 'marriage',
+          curveStyle: 'straight',
+        });
+      } else {
+        get().connectNodesDirect(sourceNodeId, newNodeId, {
+          relationType: 'family',
+          direction: 'unidirectional',
+          label: '親子',
+          strength: 4,
+          genogramStyle: 'parent_child',
+          curveStyle: 'smoothstep',
+        });
+      }
+
+      set({ selectedNodeId: newNodeId, selectedEdgeId: null });
+      return newNodeId;
+    },
+
+    importParsedQuickData: (parsed, options) => {
+      if (parsed.nodes.length === 0 && parsed.edges.length === 0) {
+        return { addedNodes: 0, addedEdges: 0 };
+      }
+
+      get().pushSnapshot();
+      const now = new Date().toISOString();
+      const proj = get().getActiveProject();
+      const board = get().getActiveBoard();
+
+      const nextEntities = [...proj.entities];
+      const entityByName = new Map<string, EntityProfile>();
+      for (const e of nextEntities) {
+        entityByName.set(e.name.trim(), e);
+      }
+
+      const nextNodes: AppEcoNode[] = [...board.nodes];
+      const nodeByEntityId = new Map<string, AppEcoNode>();
+      for (const n of nextNodes) {
+        if (n.data.kind !== 'group' && n.data.entityId) {
+          nodeByEntityId.set(n.data.entityId, n);
+        }
+      }
+
+      // 陣営枠の自動作成（オプション有効時）
+      const groupByAff = new Map<string, string>();
+      if (options?.createAffiliationGroups) {
+        for (const n of nextNodes) {
+          if (n.data.kind === 'group') {
+            const key = (n.data.affiliationTag || n.data.title || '').trim();
+            if (key) groupByAff.set(key, n.id);
+          }
+        }
+      }
+
+      const accentCycle: AccentColor[] = [
+        'indigo',
+        'sky',
+        'emerald',
+        'amber',
+        'rose',
+        'violet',
+        'teal',
+      ];
+
+      let addedNodes = 0;
+      const nameToNodeId = new Map<string, string>();
+
+      for (let i = 0; i < parsed.nodes.length; i++) {
+        const pn = parsed.nodes[i];
+        const cleanName = pn.name.trim();
+        if (!cleanName) continue;
+
+        let entity = entityByName.get(cleanName);
+        if (!entity) {
+          const kind = pn.kind ?? 'character';
+          const affs = pn.affiliation
+            ? pn.affiliation
+                .split(/[;；/／]/)
+                .map((s) => s.trim())
+                .filter(Boolean)
+            : [];
+          entity = {
+            id: `ent_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+            kind,
+            name: cleanName,
+            ruby: '',
+            role: pn.role ?? '',
+            affiliation: affs[0] ?? '',
+            affiliations: affs,
+            ageOrSpec: pn.ageOrSpec ?? '',
+            genderOrType: pn.genderOrType ?? '',
+            genogramGender: pn.genogramGender,
+            isDeceased: pn.isDeceased,
+            generation: pn.generation,
+            tagline: pn.tagline ?? '',
+            bio: '',
+            tags: pn.tags ?? [],
+            color: accentCycle[nextEntities.length % accentCycle.length],
+            customValues: {},
+            updatedAt: now,
+          };
+          nextEntities.push(entity);
+          entityByName.set(cleanName, entity);
+        }
+
+        let linkedGroupId: string | undefined;
+        if (options?.createAffiliationGroups && entity.affiliation) {
+          const affKey = entity.affiliation.trim();
+          if (affKey) {
+            let gid = groupByAff.get(affKey);
+            if (!gid) {
+              gid = `grp_${Date.now()}_${groupByAff.size}_${Math.random().toString(36).slice(2, 5)}`;
+              const gColor = accentCycle[groupByAff.size % accentCycle.length];
+              nextNodes.unshift({
+                id: gid,
+                type: 'groupFrame',
+                position: { x: 80 + groupByAff.size * 380, y: 80 },
+                style: { width: 340, height: 260 },
+                zIndex: -10,
+                data: {
+                  kind: 'group',
+                  title: affKey,
+                  affiliationTag: affKey,
+                  color: gColor,
+                  groupWidth: 340,
+                  groupHeight: 260,
+                },
+              });
+              groupByAff.set(affKey, gid);
+            }
+            linkedGroupId = gid;
+          }
+        }
+
+        let boardNode = nodeByEntityId.get(entity.id);
+        if (!boardNode) {
+          const pos = findOpenPositionNear(nextNodes, get().viewportCenter);
+          const nodeId = `node_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
+          boardNode = {
+            id: nodeId,
+            type: 'characterCard',
+            position: pos,
+            data: {
+              kind: entity.kind,
+              entityId: entity.id,
+              title: entity.name,
+              color: entity.color,
+              ...(linkedGroupId
+                ? { linkedGroupId, linkedGroupIds: [linkedGroupId] }
+                : {}),
+            },
+          };
+          nextNodes.push(boardNode);
+          nodeByEntityId.set(entity.id, boardNode);
+          addedNodes++;
+        }
+        nameToNodeId.set(cleanName, boardNode.id);
+      }
+
+      const nextEdges: AppEcoEdge[] = [...board.edges];
+      let addedEdges = 0;
+
+      for (let i = 0; i < parsed.edges.length; i++) {
+        const pe = parsed.edges[i];
+        const srcId = nameToNodeId.get(pe.sourceName.trim());
+        const tgtId = nameToNodeId.get(pe.targetName.trim());
+        if (!srcId || !tgtId || srcId === tgtId) continue;
+
+        const alreadyExists = nextEdges.some(
+          (e) =>
+            (e.source === srcId && e.target === tgtId) ||
+            (e.source === tgtId && e.target === srcId && pe.direction !== 'unidirectional')
+        );
+        if (alreadyExists) continue;
+
+        const edgeData = buildDefaultEdgeData(pe.relationType, {
+          direction: pe.direction,
+          label: pe.label,
+          reverseLabel: pe.reverseLabel,
+          strength: pe.strength,
+          genogramStyle: pe.genogramStyle,
+          description: pe.description,
+        });
+
+        nextEdges.push({
+          id: `edge_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+          source: srcId,
+          target: tgtId,
+          type: 'relation',
+          data: edgeData,
+        });
+        addedEdges++;
+      }
+
+      const entityMap = new Map(nextEntities.map((e) => [e.id, e]));
+      let finalNodes = nextNodes;
+      const layout = options?.autoLayout ?? 'force';
+      if (layout === 'force') {
+        finalNodes = computeForceEcoLayout(nextNodes, nextEdges, entityMap);
+      } else if (layout === 'genogram') {
+        finalNodes = computeGenogramLayout(nextNodes, nextEdges, entityMap);
+      } else if (layout === 'affiliation') {
+        finalNodes = computeAffiliationGridLayout(nextNodes, nextEdges, entityMap);
+      }
+
+      updateActiveProject((p) => ({
+        ...p,
+        entities: nextEntities,
+        boards: p.boards.map((b) =>
+          b.id === p.activeBoardId
+            ? {
+                ...b,
+                layoutMode: layout === 'none' ? b.layoutMode : layout,
+                nodes: finalNodes,
+                edges: nextEdges,
+                updatedAt: now,
+              }
+            : b
+        ),
+      }));
+      set({ pendingFitView: true });
+      return { addedNodes, addedEdges };
     },
   };
 });

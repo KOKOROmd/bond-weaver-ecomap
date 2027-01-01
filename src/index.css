@@ -133,3 +133,25 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.55);
 }
+
+/* Excalidraw風 手描き（Sketch）スタイル */
+[data-sketch-style="true"] .react-flow__viewport {
+  font-family: "Klee One", "Zen Kurenaido", "Comic Sans MS", "Chalkboard SE", "Hiragino Maru Gothic ProN", "Yu Gothic UI", cursive, sans-serif;
+}
+
+[data-sketch-style="true"] .react-flow__node-characterCard > div {
+  border-radius: 18px 14px 20px 15px / 14px 19px 15px 18px !important;
+  border-width: 2.5px !important;
+  box-shadow: 4px 5px 0 rgba(15, 23, 42, 0.28) !important;
+}
+
+[data-sketch-style="true"] .react-flow__node-groupFrame > div {
+  border-width: 2.5px !important;
+  box-shadow: 3px 4px 0 rgba(15, 23, 42, 0.14) !important;
+}
+
+[data-sketch-style="true"] .react-flow__edge-path {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  filter: drop-shadow(1px 1.5px 0 rgba(15, 23, 42, 0.22));
+}

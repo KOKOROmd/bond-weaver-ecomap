@@ -22,6 +22,8 @@ export interface EdgeRenderMeta {
   targetShortName?: string;
   focusState?: 'normal' | 'highlighted' | 'dimmed';
   searchMatched?: boolean;
+  diffStatus?: 'added' | 'changed' | 'removed' | 'unchanged';
+  aggregatedCount?: number;
 }
 
 /**
@@ -384,8 +386,17 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
   const isAsymmetric = direction === 'asymmetric';
   const isUnidirectional = direction === 'unidirectional';
   const isBidirectional = direction === 'bidirectional';
-  const hasLabel = Boolean(label || (isAsymmetric && reverseLabel));
-  const showControls = !isExporting && (effectiveHovered || effectiveSelected);
+  const hasExtraBadge = Boolean(
+    (meta?.diffStatus && meta.diffStatus !== 'unchanged') ||
+      (meta?.aggregatedCount && meta.aggregatedCount > 1) ||
+      (data?.energyFlow && data.energyFlow !== 'none')
+  );
+  const hasLabel = Boolean(label || (isAsymmetric && reverseLabel) || hasExtraBadge);
+  const showControls =
+    !isExporting &&
+    !meta?.aggregatedCount &&
+    meta?.diffStatus !== 'removed' &&
+    (effectiveHovered || effectiveSelected);
   const showLabelNow =
     hasLabel && (!isCompactZoom || effectiveHovered || effectiveSelected || isSearchMatched);
 
@@ -658,6 +669,26 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
                   </div>
                 ) : (
                   <span className="flex items-center gap-1">
+                    {meta?.diffStatus === 'added' && (
+                      <span className="rounded bg-emerald-600 px-1 py-0.2 text-[9px] font-bold text-white">
+                        +新規
+                      </span>
+                    )}
+                    {meta?.diffStatus === 'changed' && (
+                      <span className="rounded bg-amber-500 px-1 py-0.2 text-[9px] font-bold text-slate-950">
+                        変化
+                      </span>
+                    )}
+                    {meta?.diffStatus === 'removed' && (
+                      <span className="rounded bg-rose-600 px-1 py-0.2 text-[9px] font-bold text-white">
+                        消滅
+                      </span>
+                    )}
+                    {meta?.aggregatedCount && meta.aggregatedCount > 1 && (
+                      <span className="rounded bg-indigo-600 px-1 py-0.2 text-[9px] font-bold text-white">
+                        集約 {meta.aggregatedCount}件
+                      </span>
+                    )}
                     {isZigzag && <span className="text-rose-500">⚡</span>}
                     {isUnidirectional && srcShort && (
                       <span
@@ -673,6 +704,18 @@ export const RelationEdge = memo((props: EdgeProps<AppEcoEdge>) => {
                       </span>
                     )}
                     <span>{label}</span>
+                    {data?.energyFlow && data.energyFlow !== 'none' && (
+                      <span
+                        title="エネルギー・資源の流れ（エコマップ記号）"
+                        className="ml-0.5 rounded bg-emerald-500/15 px-1 text-[9.5px] font-bold text-emerald-500"
+                      >
+                        {data.energyFlow === 'to_target'
+                          ? '資源→'
+                          : data.energyFlow === 'to_source'
+                          ? '←資源'
+                          : '⇄資源'}
+                      </span>
+                    )}
                   </span>
                 )}
               </button>

@@ -31,6 +31,11 @@ import {
   ChevronDown,
   ChevronUp,
   Check,
+  Filter,
+  Upload,
+  Network,
+  PenTool,
+  GitCompare,
 } from 'lucide-react';
 import { useEcoMapStore } from '../../store/useEcoMapStore';
 import type {
@@ -52,6 +57,7 @@ interface TopToolbarProps {
   onToggleRight: () => void;
   onOpenCustomFields: () => void;
   onOpenExport: () => void;
+  onOpenQuickImport: () => void;
 }
 
 const QUICK_NODE_BUTTONS: {
@@ -90,6 +96,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onToggleRight,
   onOpenCustomFields,
   onOpenExport,
+  onOpenQuickImport,
 }) => {
   const uiTheme = useEcoMapStore((s) => s.uiTheme);
   const setUiTheme = useEcoMapStore((s) => s.setUiTheme);
@@ -137,11 +144,22 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   const setFilterAffiliation = useEcoMapStore((s) => s.setFilterAffiliation);
   const filterKind = useEcoMapStore((s) => s.filterKind);
   const setFilterKind = useEcoMapStore((s) => s.setFilterKind);
+  const filterRelationType = useEcoMapStore((s) => s.filterRelationType);
+  const setFilterRelationType = useEcoMapStore((s) => s.setFilterRelationType);
+  const filterMinStrength = useEcoMapStore((s) => s.filterMinStrength);
+  const setFilterMinStrength = useEcoMapStore((s) => s.setFilterMinStrength);
+  const focusHopDepth = useEcoMapStore((s) => s.focusHopDepth);
+  const setFocusHopDepth = useEcoMapStore((s) => s.setFocusHopDepth);
+  const sketchStyle = useEcoMapStore((s) => s.sketchStyle);
+  const setSketchStyle = useEcoMapStore((s) => s.setSketchStyle);
+  const diffCompareBoardId = useEcoMapStore((s) => s.diffCompareBoardId);
+  const setDiffCompareBoardId = useEcoMapStore((s) => s.setDiffCompareBoardId);
   const requestFocusNode = useEcoMapStore((s) => s.requestFocusNode);
   const requestFocusEdge = useEcoMapStore((s) => s.requestFocusEdge);
 
   const [showGroupMenu, setShowGroupMenu] = useState(false);
   const [showLayoutMenu, setShowLayoutMenu] = useState(false);
+  const [showViewMenu, setShowViewMenu] = useState(false);
   const [groupText, setGroupText] = useState('味方陣営, 中立勢力, 敵対陣営');
   const [groupOrientation, setGroupOrientation] = useState<'horizontal' | 'vertical'>('vertical');
 
@@ -245,7 +263,16 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
       ? '陣営別ルール'
       : layoutMode === 'genogram'
       ? '家系図（世代別）ルール'
+      : layoutMode === 'force'
+      ? '力学配置ルール'
       : '現在配置ベース';
+
+  const hasActiveAnalysisFilter =
+    filterRelationType !== '' ||
+    filterMinStrength > 1 ||
+    focusHopDepth === 2 ||
+    sketchStyle ||
+    Boolean(diffCompareBoardId && diffCompareBoardId !== board.id);
 
   return (
     <header
@@ -529,6 +556,12 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                         icon: GitFork,
                         iconCls: 'text-amber-400',
                       },
+                      {
+                        mode: 'force' as const,
+                        label: '力学配置（関係の強さ）',
+                        icon: Network,
+                        iconCls: 'text-violet-500',
+                      },
                     ] as const
                   ).map((item) => {
                     const ItemIcon = item.icon;
@@ -800,7 +833,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         <button
           type="button"
           onClick={() => setFocusHighlightEnabled(!focusHighlightEnabled)}
-          title="人物をホバー／選択したとき、その人物に直接繋がる関係線と相手だけを強調表示する"
+          title="人物をホバー／選択したとき、その人物に繋がる関係線と相手だけを強調表示する"
           className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
             focusHighlightEnabled
               ? isLight
@@ -812,7 +845,199 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           }`}
         >
           <Eye className="h-3.5 w-3.5" />
-          <span className="hidden xl:inline">関係フォーカス</span>
+          <span className="hidden xl:inline">
+            フォーカス{focusHighlightEnabled && focusHopDepth === 2 ? '(2次)' : ''}
+          </span>
+        </button>
+
+        {/* 表示・分析ポップオーバー（関係フィルタ・Nホップ・手描き風・ボード間差分比較） */}
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setShowViewMenu((v) => !v)}
+            title="関係フィルタ・Nホップ範囲・手描き風スタイル・ボード間差分比較"
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              hasActiveAnalysisFilter || showViewMenu
+                ? isLight
+                  ? 'border-violet-300 bg-violet-50 text-violet-800'
+                  : 'border-violet-500/50 bg-violet-500/20 text-violet-200'
+                : isLight
+                ? 'border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200'
+                : 'border-slate-700 bg-slate-800/90 text-slate-200 hover:bg-slate-700'
+            }`}
+          >
+            <Filter className="h-3.5 w-3.5 text-violet-500" />
+            <span>表示・分析</span>
+            {hasActiveAnalysisFilter && (
+              <span className="h-1.5 w-1.5 rounded-full bg-violet-500" />
+            )}
+          </button>
+
+          {showViewMenu && (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setShowViewMenu(false)}
+              />
+              <div
+                className={`absolute right-0 top-full mt-2 z-50 w-72 rounded-xl border p-3.5 shadow-2xl space-y-3 text-xs ${
+                  isLight
+                    ? 'border-slate-200 bg-white text-slate-800'
+                    : 'border-slate-700 bg-slate-900 text-slate-100'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-bold">表示・分析フィルタ</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterRelationType('');
+                      setFilterMinStrength(1);
+                      setFocusHopDepth(1);
+                      setDiffCompareBoardId(null);
+                    }}
+                    className="text-[11px] text-indigo-500 hover:underline"
+                  >
+                    リセット
+                  </button>
+                </div>
+
+                {/* 関係種別フィルタ */}
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-400">
+                    関係種別で絞り込み（Kumu式レンズ）
+                  </label>
+                  <select
+                    value={filterRelationType}
+                    onChange={(e) =>
+                      setFilterRelationType(e.target.value as RelationType | '')
+                    }
+                    className={`w-full rounded-lg border px-2 py-1.5 text-xs outline-none ${
+                      isLight
+                        ? 'border-slate-300 bg-slate-50 text-slate-800'
+                        : 'border-slate-700 bg-slate-950 text-slate-200'
+                    }`}
+                  >
+                    <option value="">すべての関係線を表示</option>
+                    {(Object.keys(RELATION_TYPE_META) as RelationType[]).map((rt) => (
+                      <option key={rt} value={rt}>
+                        {RELATION_TYPE_META[rt].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* 最小強度フィルタ */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-slate-400">最小関係強度</span>
+                    <span className="font-bold text-amber-500">
+                      ★{filterMinStrength} 以上
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={5}
+                    step={1}
+                    value={filterMinStrength}
+                    onChange={(e) => setFilterMinStrength(Number(e.target.value))}
+                    className="w-full accent-indigo-600"
+                  />
+                </div>
+
+                {/* Nホップフォーカス */}
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-400">
+                    関係フォーカスの到達範囲
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setFocusHopDepth(1)}
+                      className={`rounded-lg border py-1 text-[11px] font-semibold transition ${
+                        focusHopDepth === 1
+                          ? 'border-indigo-500 bg-indigo-600 text-white'
+                          : btnBase
+                      }`}
+                    >
+                      1次関係（直接）
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFocusHopDepth(2)}
+                      className={`rounded-lg border py-1 text-[11px] font-semibold transition ${
+                        focusHopDepth === 2
+                          ? 'border-indigo-500 bg-indigo-600 text-white'
+                          : btnBase
+                      }`}
+                    >
+                      2次関係（友達の友達）
+                    </button>
+                  </div>
+                </div>
+
+                {/* ボード間差分比較 */}
+                {project.boards.length >= 2 && (
+                  <div className="space-y-1 border-t border-slate-500/20 pt-2.5">
+                    <label className="flex items-center gap-1 text-[11px] font-semibold text-slate-400">
+                      <GitCompare className="h-3.5 w-3.5 text-emerald-500" />
+                      別ボードとの変化（差分）比較
+                    </label>
+                    <select
+                      value={diffCompareBoardId ?? ''}
+                      onChange={(e) =>
+                        setDiffCompareBoardId(e.target.value || null)
+                      }
+                      className={`w-full rounded-lg border px-2 py-1.5 text-xs outline-none ${
+                        isLight
+                          ? 'border-slate-300 bg-slate-50 text-slate-800'
+                          : 'border-slate-700 bg-slate-950 text-slate-200'
+                      }`}
+                    >
+                      <option value="">差分比較なし</option>
+                      {project.boards
+                        .filter((b) => b.id !== board.id)
+                        .map((b) => (
+                          <option key={b.id} value={b.id}>
+                            比較元: {b.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
+
+                {/* Excalidraw風 手描きスタイル */}
+                <div className="border-t border-slate-500/20 pt-2.5">
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <span className="inline-flex items-center gap-1.5 font-semibold">
+                      <PenTool className="h-3.5 w-3.5 text-amber-500" />
+                      手描き風（Sketch）スタイル
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={sketchStyle}
+                      onChange={(e) => setSketchStyle(e.target.checked)}
+                    />
+                  </label>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenQuickImport}
+          title="D2風テキスト一括入力・CSV・GEDCOM・埋め込みPNG/SVGから読み込み"
+          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+            isLight
+              ? 'border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+              : 'border-indigo-500/40 bg-indigo-500/15 text-indigo-200 hover:bg-indigo-500/25'
+          }`}
+        >
+          <Upload className="h-3.5 w-3.5 text-indigo-500" />
+          <span>取込・一括</span>
         </button>
 
         <button

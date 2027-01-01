@@ -35,6 +35,7 @@ import {
 import type {
   AccentColor,
   EcoNodeKind,
+  EnergyFlowDirection,
   GenogramEdgeStyle,
   GenogramGender,
   RelationCurveStyle,
@@ -118,6 +119,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
   const updateEntity = useEcoMapStore((s) => s.updateEntity);
   const updateNodeData = useEcoMapStore((s) => s.updateNodeData);
+  const addFamilyRelative = useEcoMapStore((s) => s.addFamilyRelative);
+  const toggleGroupCollapsed = useEcoMapStore((s) => s.toggleGroupCollapsed);
   const toggleNodeGroupLink = useEcoMapStore((s) => s.toggleNodeGroupLink);
   const autoLinkGroupByAffiliation = useEcoMapStore(
     (s) => s.autoLinkGroupByAffiliation
@@ -360,6 +363,38 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   );
                 }
               )}
+            </div>
+          </div>
+
+          {/* Ann Hartman式 エネルギー・資源の流れ矢印 */}
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-bold text-slate-400">
+              エネルギー・支援資源の流れ（エコマップ記号）
+            </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  { v: 'none', l: '表示なし' },
+                  { v: 'to_target', l: '資源・支援 →（相手へ）' },
+                  { v: 'to_source', l: '← 資源・支援（自分へ）' },
+                  { v: 'both', l: '⇄ 相互に支援・流入' },
+                ] as { v: EnergyFlowDirection; l: string }[]
+              ).map((opt) => (
+                <button
+                  key={opt.v}
+                  type="button"
+                  onClick={() =>
+                    updateEdgeData(selectedEdge.id, { energyFlow: opt.v })
+                  }
+                  className={`rounded-lg border px-2 py-1 text-left text-[11px] font-semibold transition ${
+                    (d?.energyFlow ?? 'none') === opt.v
+                      ? activeIndigoBtnCls
+                      : `${borderCls} hover:border-slate-500`
+                  }`}
+                >
+                  {opt.l}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -654,6 +689,54 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 <option key={a} value={a} />
               ))}
             </datalist>
+          </div>
+
+          {/* 枠の形状（四角 / 円形・同居世帯枠）＆ 折りたたみ */}
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-bold text-slate-400">
+              枠の形状・折りたたみ（世帯枠 / 集約表示）
+            </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  updateNodeData(selectedNode.id, { groupShape: 'rect' })
+                }
+                className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition ${
+                  (selectedNode.data.groupShape ?? 'rect') === 'rect'
+                    ? activeIndigoBtnCls
+                    : `${borderCls} hover:border-slate-500`
+                }`}
+              >
+                四角（陣営・エリア）
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  updateNodeData(selectedNode.id, { groupShape: 'circle' })
+                }
+                className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition ${
+                  selectedNode.data.groupShape === 'circle'
+                    ? activeAmberBtnCls
+                    : `${borderCls} hover:border-slate-500`
+                }`}
+              >
+                円形（同居世帯枠）
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => toggleGroupCollapsed(selectedNode.id)}
+              className={`w-full rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                selectedNode.data.groupCollapsed
+                  ? activeAmberBtnCls
+                  : `${borderCls} hover:border-indigo-400`
+              }`}
+            >
+              {selectedNode.data.groupCollapsed
+                ? '折りたたみを展開する'
+                : '枠を折りたたんで集約エッジ表示にする'}
+            </button>
           </div>
 
           <div className="space-y-1.5">
@@ -1194,9 +1277,53 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     ジェノグラム設定（家族図記号）
                   </span>
                   <span className="text-[10px] text-slate-400">
-                    中心指定で二重枠
+                    中心・KPで二重枠
                   </span>
                 </div>
+
+                {/* FamilyEcho式 ワンクリック家族追加 */}
+                <div className="space-y-1">
+                  <div className="text-[10px] font-semibold text-slate-400">
+                    ワンクリック家族追加（世代＆線を自動設定）
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => addFamilyRelative(selectedNode.id, 'parent')}
+                      className={`rounded-lg border py-1 text-[10.5px] font-semibold transition ${borderCls} hover:border-amber-400 hover:text-amber-500`}
+                    >
+                      + 親を追加
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => addFamilyRelative(selectedNode.id, 'spouse')}
+                      className={`rounded-lg border py-1 text-[10.5px] font-semibold transition ${borderCls} hover:border-rose-400 hover:text-rose-500`}
+                    >
+                      + 配偶者
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => addFamilyRelative(selectedNode.id, 'child')}
+                      className={`rounded-lg border py-1 text-[10.5px] font-semibold transition ${borderCls} hover:border-emerald-400 hover:text-emerald-500`}
+                    >
+                      + 子を追加
+                    </button>
+                  </div>
+                </div>
+
+                {/* キーパーソン二重枠トグル */}
+                <label className="flex items-center justify-between cursor-pointer pt-0.5 text-[11px]">
+                  <span className="font-semibold">キーパーソン二重枠（KP）</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(selectedNode.data.isKeyPerson)}
+                    onChange={(e) =>
+                      updateNodeData(selectedNode.id, {
+                        isKeyPerson: e.target.checked,
+                      })
+                    }
+                  />
+                </label>
 
                 <div className="grid grid-cols-5 gap-1">
                   <button

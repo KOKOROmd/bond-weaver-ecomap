@@ -2856,3 +2856,175 @@ export function computeGenogramLayout(
     layoutMode: 'genogram',
   });
 }
+
+/**
+ * 力学モデル（Force-directed）自動配置
+ * 強い絆・親密な関係ほど近くに集まり、対立や疎遠・無関係なノードは自然に離れる。
+ * 最後に重なり解消とグループ枠フィットを行って読みやすく仕上げる。
+ */
+export function computeForceEcoLayout(
+  nodes: AppEcoNode[],
+  edges: AppEcoEdge[],
+  entityMap: Map<string, EntityProfile>
+): AppEcoNode[] {
+  const cardNodes = nodes.filter((n) => n.data.kind !== 'group');
+  if (cardNodes.length <= 1) return nodes;
+
+  const dimMap = new Map(
+    cardNodes.map((n) => [n.id, getEcoNodeDimensions(n, entityMap)])
+  );
+
+  // 初期位置を円上に決定的に配置（再現性確保）
+  const centerX = 760;
+  const centerY = 480;
+  const initRadius = Math.max(260, cardNodes.length * 52);
+
+  interface SimBody {
+    id: string;
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    w: number;
+    h: number;
+    pinned: boolean;
+  }
+
+  const bodies: SimBody[] = cardNodes.map((n, i) => {
+    const dim = dimMap.get(n.id)!;
+    const isFocus = Boolean(n.data.isFocus);
+    const angle = (2 * Math.PI * i) / cardNodes.length - Math.PI / 2;
+    return {
+      id: n.id,
+      x: isFocus ? centerX : centerX + Math.cos(angle) * initRadius,
+      y: isFocus ? centerY : centerY + Math.sin(angle) * initRadius,
+      vx: 0,
+      vy: 0,
+      w: dim.width,
+      h: dim.height,
+      pinned: isFocus,
+    };
+  });
+
+  const bodyById = new Map(bodies.map((b) => [b.id, b]));
+  const validEdges = edges.filter(
+    (e) =>
+      e.source !== e.target &&
+      bodyById.has(e.source) &&
+      bodyById.has(e.target)
+  );
+
+  const iterations = 160;
+  const repulsionK = 240000;
+  const gravityK = 0.015;
+
+  for (let iter = 0; iter < iterations; iter++) {
+    const cooling = 1 - iter / iterations;
+    const stepScale = 0.35 + 0.65 * cooling;
+
+    // 1. 全ペア間のクーロン斥力
+    for (let i = 0; i < bodies.length; i++) {
+      for (let j = i + 1; j < bodies.length; j++) {
+        const a = bodies[i];
+        const b = bodies[j];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        const distSq = dx * dx + dy * dy + 1;
+        const dist = Math.sqrt(distSq);
+        if (dist < 1) {
+          dx = (j - i) * 2;
+          dy = 2;
+        }
+        const minSep = (a.w + b.w) * 0.45 + 90;
+        const force =
+          repulsionK / distSq +
+          (dist < minSep ? (minSep - dist) * 0.35 : 0);
+        const fx = (dx / dist) * force;
+        const fy = (dy / dist) * force;
+        if (!a.pinned) {
+          a.vx -= fx * 0.02;
+          a.vy -= fy * 0.02;
+        }
+        if (!b.pinned) {
+          b.vx += fx * 0.02;
+          b.vy += fy * 0.02;
+        }
+      }
+    }
+
+    // 2. エッジによるバネ引力（強度が高いほど短く強く引き寄せる、緊張・対立はやや距離を保つ）
+    for (const e of validEdges) {
+      const a = bodyById.get(e.source)!;
+      const b = bodyById.get(e.target)!;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dist = Math.hypot(dx, dy) || 1;
+
+      const strength = e.data?.strength ?? 3;
+      const rt = e.data?.relationType ?? 'neutral';
+      const isTension = rt === 'tension';
+      const baseLen = (a.w + b.w) * 0.5 + 140;
+      const idealLen = isTension
+        ? baseLen + 150
+        : Math.max(240, baseLen + (5 - strength) * 38);
+      const springK = isTension
+        ? 0.015
+        : 0.025 + strength * 0.012;
+
+      const delta = dist - idealLen;
+      const fx = (dx / dist) * delta * springK;
+      const fy = (dy / dist) * delta * springK;
+
+      if (!a.pinned) {
+        a.vx += fx;
+        a.vy += fy;
+      }
+      if (!b.pinned) {
+        b.vx -= fx;
+        b.vy -= fy;
+      }
+    }
+
+    // 3. 緩やかな中心引力 & 速度減衰
+    for (const b of bodies) {
+      if (b.pinned) continue;
+      b.vx += (centerX - b.x) * gravityK;
+      b.vy += (centerY - b.y) * gravityK;
+      b.vx *= 0.82;
+      b.vy *= 0.82;
+
+      const maxMove = 45 * stepScale;
+      const speed = Math.hypot(b.vx, b.vy);
+      if (speed > maxMove) {
+        b.vx = (b.vx / speed) * maxMove;
+        b.vy = (b.vy / speed) * maxMove;
+      }
+      b.x += b.vx;
+      b.y += b.vy;
+    }
+  }
+
+  const posMap = new Map(
+    bodies.map((b) => [
+      b.id,
+      {
+        x: Math.round(b.x - b.w / 2),
+        y: Math.round(b.y - b.h / 2),
+      },
+    ])
+  );
+
+  const placed = nodes.map((n) => {
+    const p = posMap.get(n.id);
+    return p ? { ...n, position: p } : n;
+  });
+
+  const pinnedIds = new Set(
+    cardNodes.filter((n) => n.data.isFocus).map((n) => n.id)
+  );
+
+  return resolveEcoNodeOverlaps(placed, edges, entityMap, DEFAULT_OVERLAP_PADDING, {
+    pinnedNodeIds: pinnedIds.size > 0 ? pinnedIds : undefined,
+    layoutMode: 'force',
+  });
+}

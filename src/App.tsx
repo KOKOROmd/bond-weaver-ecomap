@@ -8,6 +8,7 @@ import { RightInspector } from './components/inspector/RightInspector';
 import { CustomFieldsModal } from './components/modals/CustomFieldsModal';
 import { RelationMatrixModal } from './components/modals/RelationMatrixModal';
 import { ExportModal } from './components/modals/ExportModal';
+import { ImportQuickModal } from './components/modals/ImportQuickModal';
 import { useEcoMapStore } from './store/useEcoMapStore';
 import { UI_THEMES } from './utils/colors';
 import { createExportJsonString, downloadTextFile } from './utils/exporters';
@@ -35,12 +36,14 @@ export const App: React.FC = () => {
   const [showCustomFields, setShowCustomFields] = useState(false);
   const [showMatrix, setShowMatrix] = useState(false);
   const [showExport, setShowExport] = useState(false);
+  const [showQuickImport, setShowQuickImport] = useState(false);
 
   const initialPanels = useRef(loadPanelState()).current;
   const [showLeft, setShowLeft] = useState(initialPanels.left);
   const [showRight, setShowRight] = useState(initialPanels.right);
 
   const uiTheme = useEcoMapStore((s) => s.uiTheme);
+  const sketchStyle = useEcoMapStore((s) => s.sketchStyle);
   const storageError = useEcoMapStore((s) => s.storageError);
   const clearStorageError = useEcoMapStore((s) => s.clearStorageError);
   const getActiveProject = useEcoMapStore((s) => s.getActiveProject);
@@ -62,7 +65,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (showExport) {
+      if (showQuickImport) {
+        e.preventDefault();
+        setShowQuickImport(false);
+      } else if (showExport) {
         e.preventDefault();
         setShowExport(false);
       } else if (showMatrix) {
@@ -75,7 +81,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showExport, showMatrix, showCustomFields]);
+  }, [showQuickImport, showExport, showMatrix, showCustomFields]);
 
   const handleEmergencyJsonExport = () => {
     const proj = getActiveProject();
@@ -92,6 +98,7 @@ export const App: React.FC = () => {
     <ReactFlowProvider>
       <div
         data-ui-theme={uiTheme}
+        data-sketch-style={sketchStyle ? 'true' : 'false'}
         style={{ backgroundColor: palette.canvasBgHex }}
         className={`flex h-screen w-screen overflow-hidden ${
           palette.isLight ? 'text-slate-800' : 'text-slate-100'
@@ -107,6 +114,7 @@ export const App: React.FC = () => {
             onToggleRight={() => setShowRight((v) => !v)}
             onOpenCustomFields={() => setShowCustomFields(true)}
             onOpenExport={() => setShowExport(true)}
+            onOpenQuickImport={() => setShowQuickImport(true)}
           />
 
           {storageError && (
@@ -156,6 +164,9 @@ export const App: React.FC = () => {
             canvasWrapperRef={canvasWrapperRef}
             onClose={() => setShowExport(false)}
           />
+        )}
+        {showQuickImport && (
+          <ImportQuickModal onClose={() => setShowQuickImport(false)} />
         )}
       </div>
     </ReactFlowProvider>

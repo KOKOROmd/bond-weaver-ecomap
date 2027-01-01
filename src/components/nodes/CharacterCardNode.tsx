@@ -196,6 +196,7 @@ export const CharacterCardNode = memo(
     const hoveredNodeId = useEcoMapStore((s) => s.hoveredNodeId);
     const hoveredEdgeId = useEcoMapStore((s) => s.hoveredEdgeId);
     const focusHighlightEnabled = useEcoMapStore((s) => s.focusHighlightEnabled);
+    const focusHopDepth = useEcoMapStore((s) => s.focusHopDepth);
     const isExporting = useEcoMapStore((s) => s.isExporting);
     const isCompactZoomStore = useEcoMapStore((s) => s.isCompactZoom);
     const isCompactZoom = !isExporting && isCompactZoomStore;
@@ -273,7 +274,7 @@ export const CharacterCardNode = memo(
       return edge.source === id || edge.target === id;
     }, [hoveredEdgeId, isExporting, board.edges, id]);
 
-    // 選択・ホバー時の関係フォーカス判定（検索一致カードは常に通常の濃さを維持）
+    // 選択・ホバー時の関係フォーカス判定（1次/2次ホップ対応・検索一致カードは常に通常の濃さを維持）
     const focusDimmed = useMemo(() => {
       if (isExporting || !focusHighlightEnabled || connectMode) return false;
       if (hasActiveFilter && matchesFilter) return false;
@@ -284,15 +285,28 @@ export const CharacterCardNode = memo(
       if (!focusId || focusId === id) return false;
       const focusNode = board.nodes.find((n) => n.id === focusId);
       if (!focusNode || focusNode.data.kind === 'group') return false;
-      const isDirectlyConnected = board.edges.some(
-        (e) =>
-          (e.source === focusId && e.target === id) ||
-          (e.target === focusId && e.source === id)
-      );
-      return !isDirectlyConnected;
+
+      // 1ホップ判定
+      const hop1 = new Set<string>();
+      for (const e of board.edges) {
+        if (e.source === focusId) hop1.add(e.target);
+        else if (e.target === focusId) hop1.add(e.source);
+      }
+      if (hop1.has(id)) return false;
+
+      // 2ホップ判定
+      if (focusHopDepth >= 2) {
+        for (const e of board.edges) {
+          if ((hop1.has(e.source) && e.target === id) || (hop1.has(e.target) && e.source === id)) {
+            return false;
+          }
+        }
+      }
+      return true;
     }, [
       isExporting,
       focusHighlightEnabled,
+      focusHopDepth,
       connectMode,
       hasActiveFilter,
       matchesFilter,
@@ -353,7 +367,11 @@ export const CharacterCardNode = memo(
               : isLight
               ? 'shadow-md'
               : 'shadow-lg shadow-black/50'
-          } ${dimmed ? 'opacity-25' : 'opacity-100'}`}
+          } ${
+          data.isKeyPerson
+            ? 'outline-2 outline-offset-3 outline-emerald-500/85'
+            : ''
+        } ${dimmed ? 'opacity-25' : 'opacity-100'}`}
         >
           <Handle type="source" position={Position.Top} id="top" className={handleCommonClass} />
           <Handle type="source" position={Position.Right} id="right" className={handleCommonClass} />
@@ -493,7 +511,11 @@ export const CharacterCardNode = memo(
           <div
             className={`group relative flex w-[116px] flex-col items-center py-1 transition-all duration-150 ${
               connectMode && connectSourceNodeId ? 'cursor-pointer' : ''
-            } ${dimmed ? 'opacity-25' : 'opacity-100'}`}
+            } ${
+          data.isKeyPerson
+            ? 'outline-2 outline-offset-3 outline-emerald-500/85'
+            : ''
+        } ${dimmed ? 'opacity-25' : 'opacity-100'}`}
           >
             <Handle type="source" position={Position.Top} id="top" className={minHandleClass} />
             <Handle type="source" position={Position.Right} id="right" className={minHandleClass} />
@@ -769,6 +791,10 @@ export const CharacterCardNode = memo(
             : isLight
             ? 'shadow-md shadow-slate-900/8 hover:border-slate-400'
             : 'shadow-lg shadow-black/40 hover:border-slate-400/70'
+        } ${
+          data.isKeyPerson
+            ? 'outline-2 outline-offset-3 outline-emerald-500/85'
+            : ''
         } ${dimmed ? 'opacity-25' : 'opacity-100'}`}
       >
         {/* 4方向の接続ハンドル（ConnectionMode.Loose でどの方向からも相互接続可能） */}
@@ -813,7 +839,7 @@ export const CharacterCardNode = memo(
               >
                 <GenogramSymbolIcon
                   gender={entity?.genogramGender}
-                  isFocus={data.isFocus}
+                  isFocus={Boolean(data.isFocus || data.isKeyPerson)}
                   isDeceased={entity?.isDeceased}
                   color={theme.hex}
                   size={16}
@@ -836,6 +862,18 @@ export const CharacterCardNode = memo(
               >
                 <Star className="h-2.5 w-2.5 fill-amber-500 text-amber-500" />
                 中心
+              </span>
+            )}
+            {data.isKeyPerson && (
+              <span
+                title="キーパーソン（二重枠）"
+                className={`inline-flex items-center rounded-full border px-1.5 py-0.2 text-[9.5px] font-bold ${
+                  isLight
+                    ? 'bg-emerald-100 border-emerald-400 text-emerald-800'
+                    : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                }`}
+              >
+                KP
               </span>
             )}
             {entity?.isDeceased && (

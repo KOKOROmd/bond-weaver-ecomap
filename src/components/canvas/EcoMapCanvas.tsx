@@ -49,6 +49,14 @@ import { ACCENT_COLORS, RELATION_TYPE_META, UI_THEMES } from '../../utils/colors
 import { getEcoNodeDimensions } from '../../utils/autoLayout';
 import { resolveBestEdgeSides } from '../../utils/edgeGeometry';
 import { matchesEdgeSearch } from '../../utils/search';
+import { getNodeLinkedGroupIds } from '../../utils/affiliations';
+import { computeBoardRelationDiff } from '../../utils/boardDiff';
+import {
+  extractProjectFromPngBuffer,
+  extractProjectFromSvgString,
+} from '../../utils/imageEmbed';
+import { parseImportedProjectJson } from '../../utils/exporters';
+import { parseGedcomImport } from '../../utils/formats';
 import type {
   AccentColor,
   AppEcoEdge,
@@ -114,6 +122,13 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
   const hoveredNodeId = useEcoMapStore((s) => s.hoveredNodeId);
   const hoveredEdgeId = useEcoMapStore((s) => s.hoveredEdgeId);
   const focusHighlightEnabled = useEcoMapStore((s) => s.focusHighlightEnabled);
+  const focusHopDepth = useEcoMapStore((s) => s.focusHopDepth);
+  const filterRelationType = useEcoMapStore((s) => s.filterRelationType);
+  const filterMinStrength = useEcoMapStore((s) => s.filterMinStrength);
+  const diffCompareBoardId = useEcoMapStore((s) => s.diffCompareBoardId);
+  const setDiffCompareBoardId = useEcoMapStore((s) => s.setDiffCompareBoardId);
+  const importProjectJson = useEcoMapStore((s) => s.importProjectJson);
+  const importParsedQuickData = useEcoMapStore((s) => s.importParsedQuickData);
   const searchQuery = useEcoMapStore((s) => s.searchQuery);
   const isExporting = useEcoMapStore((s) => s.isExporting);
   const isCompactZoom = useEcoMapStore((s) => s.isCompactZoom);
@@ -465,37 +480,79 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
     return candidateId;
   }, [focusHighlightEnabled, connectMode, hoveredNodeId, selectedNodeId, board.nodes]);
 
+  // 折りたたまれているグループ枠とそのメンバーの対応表
+  const { collapsedGroupIds, nodeToCollapsedGroup } = useMemo(() => {
+    const collapsed = new Set<string>();
+    for (const n of board.nodes) {
+      if (n.data.kind === 'group' && n.data.groupCollapsed) {
+        collapsed.add(n.id);
+      }
+    }
+    const map = new Map<string, string>();
+    if (collapsed.size > 0) {
+      for (const n of board.nodes) {
+        if (n.data.kind !== 'group') {
+          const gid = getNodeLinkedGroupIds(n.data).find((id) => collapsed.has(id));
+          if (gid) map.set(n.id, gid);
+        }
+      }
+    }
+    return { collapsedGroupIds: collapsed, nodeToCollapsedGroup: map };
+  }, [board.nodes]);
+
+  // ボード間差分比較（有効時）
+  const diffBaseBoard = useMemo(
+    () =>
+      diffCompareBoardId && diffCompareBoardId !== board.id
+        ? project.boards.find((b) => b.id === diffCompareBoardId) ?? null
+        : null,
+    [diffCompareBoardId, board.id, project.boards]
+  );
+
+  const boardDiff = useMemo(() => {
+    if (!diffBaseBoard) return null;
+    return computeBoardRelationDiff(diffBaseBoard, board, entityMap);
+  }, [diffBaseBoard, board, entityMap]);
+
   // ノードの描画レイヤー（zIndex）を統一管理：
   // グループ枠(-10) < 関係線(5〜12) < 通常ラベル(8〜14) < 人物・組織カード(20〜25) < 選択・ホバー中エッジラベル(35)
-  // これにより人物・組織カードが関係線や通常ラベルに隠れて見えなくなる不具合を防ぐ
+  // 折りたたみグループ枠に属するカードノードは非表示にし、折りたたみグループ本体は前面(22)へ
   const styledNodes: AppEcoNode[] = useMemo(() => {
-    return board.nodes.map((node) => {
-      if (node.data.kind === 'group') {
-        return {
-          ...node,
-          zIndex: -10,
-          dragHandle: '.group-frame-header',
-          selectable: false,
-          selected: node.id === selectedNodeId,
-          style: { ...node.style, pointerEvents: 'none' as const },
-        };
-      }
-      const isSelected = node.selected || node.id === selectedNodeId;
-      const isHovered = node.id === hoveredNodeId;
-      const zIndex = isSelected ? 26 : isHovered ? 24 : node.data.isFocus ? 22 : 20;
-      return { ...node, zIndex };
-    });
-  }, [board.nodes, selectedNodeId, hoveredNodeId]);
+    return board.nodes
+      .filter((node) => !nodeToCollapsedGroup.has(node.id))
+      .map((node) => {
+        if (node.data.kind === 'group') {
+          const isCollapsed = collapsedGroupIds.has(node.id);
+          return {
+            ...node,
+            zIndex: isCollapsed ? 22 : -10,
+            dragHandle: '.group-frame-header',
+            selectable: isCollapsed,
+            selected: node.id === selectedNodeId,
+            style: isCollapsed
+              ? { ...node.style, width: 250, height: 'auto', pointerEvents: 'auto' as const }
+              : { ...node.style, pointerEvents: 'none' as const },
+          };
+        }
+        const isSelected = node.selected || node.id === selectedNodeId;
+        const isHovered = node.id === hoveredNodeId;
+        const zIndex = isSelected ? 26 : isHovered ? 24 : node.data.isFocus ? 22 : 20;
+        return { ...node, zIndex };
+      });
+  }, [board.nodes, selectedNodeId, hoveredNodeId, collapsedGroupIds, nodeToCollapsedGroup]);
 
-  // エッジのハンドル方向・辺に沿った接続点の自動分散・起点名・フォーカス強調を計算
+  // エッジのハンドル方向・辺に沿った接続点の自動分散・起点名・Nホップフォーカス・関係フィルタ・集約・差分を計算
   const styledEdges: AppEcoEdge[] = useMemo(() => {
-    const nodeMap = new Map(board.nodes.map((n) => [n.id, n]));
+    const visibleNodeMap = new Map(styledNodes.map((n) => [n.id, n]));
     const rectMap = new Map<
       string,
       { x: number; y: number; w: number; h: number; cx: number; cy: number }
     >();
-    for (const n of board.nodes) {
-      const dim = getEcoNodeDimensions(n, entityMap);
+    for (const n of styledNodes) {
+      const dim =
+        n.data.kind === 'group' && n.data.groupCollapsed
+          ? { width: 250, height: 86 }
+          : getEcoNodeDimensions(n, entityMap);
       rectMap.set(n.id, {
         x: n.position.x,
         y: n.position.y,
@@ -506,8 +563,97 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
       });
     }
 
+    // 0. 関係フィルタ＋差分ゴースト＋折りたたみグループ集約を適用した有効エッジ一覧を生成
+    const rawEdges: { edge: AppEcoEdge; aggregatedCount?: number }[] = [];
+    const baseEdgeList = boardDiff
+      ? [...board.edges, ...boardDiff.removedGhostEdges]
+      : board.edges;
+
+    const aggregatedBuckets = new Map<
+      string,
+      { src: string; tgt: string; edges: AppEcoEdge[] }
+    >();
+
+    for (const edge of baseEdgeList) {
+      const d = edge.data;
+      const isDiffRemoved = boardDiff?.removedGhostEdges.some((g) => g.id === edge.id);
+      // 関係種別・最小強度フィルタ（差分消滅エッジ以外）
+      if (!isDiffRemoved) {
+        if (filterRelationType && (d?.relationType ?? 'neutral') !== filterRelationType) {
+          continue;
+        }
+        if (filterMinStrength > 1 && (d?.strength ?? 3) < filterMinStrength) {
+          continue;
+        }
+      }
+
+      const mappedSrc = nodeToCollapsedGroup.get(edge.source) ?? edge.source;
+      const mappedTgt = nodeToCollapsedGroup.get(edge.target) ?? edge.target;
+      if (mappedSrc === mappedTgt) continue; // 同じ折りたたみグループ内の関係は隠す
+
+      if (mappedSrc !== edge.source || mappedTgt !== edge.target) {
+        const key =
+          mappedSrc < mappedTgt
+            ? `${mappedSrc}::${mappedTgt}`
+            : `${mappedTgt}::${mappedSrc}`;
+        if (!aggregatedBuckets.has(key)) {
+          aggregatedBuckets.set(key, { src: mappedSrc, tgt: mappedTgt, edges: [] });
+        }
+        aggregatedBuckets.get(key)!.edges.push(edge);
+      } else {
+        rawEdges.push({ edge });
+      }
+    }
+
+    for (const [key, bucket] of aggregatedBuckets) {
+      const sample = bucket.edges[0];
+      const maxStrength = Math.max(
+        ...bucket.edges.map((e) => e.data?.strength ?? 3)
+      ) as 1 | 2 | 3 | 4 | 5;
+      rawEdges.push({
+        aggregatedCount: bucket.edges.length,
+        edge: {
+          ...sample,
+          id: `agg_${key}`,
+          source: bucket.src,
+          target: bucket.tgt,
+          selectable: false,
+          data: {
+            relationType: sample.data?.relationType ?? 'trust',
+            direction: 'bidirectional',
+            label:
+              bucket.edges.length === 1
+                ? sample.data?.label ?? ''
+                : `${bucket.edges.length}件の関係`,
+            strength: maxStrength,
+            color: sample.data?.color ?? 'indigo',
+          },
+        },
+      });
+    }
+
+    // Nホップ（1次 / 2次）フォーカス対象エッジの事前計算
+    const focusConnectedEdgeIds = new Set<string>();
+    if (activeFocusNodeId !== null && !isExporting) {
+      const hop1Nodes = new Set<string>([activeFocusNodeId]);
+      for (const { edge } of rawEdges) {
+        if (edge.source === activeFocusNodeId || edge.target === activeFocusNodeId) {
+          focusConnectedEdgeIds.add(edge.id);
+          hop1Nodes.add(edge.source);
+          hop1Nodes.add(edge.target);
+        }
+      }
+      if (focusHopDepth >= 2) {
+        for (const { edge } of rawEdges) {
+          if (hop1Nodes.has(edge.source) || hop1Nodes.has(edge.target)) {
+            focusConnectedEdgeIds.add(edge.id);
+          }
+        }
+      }
+    }
+
     // 1. まず各エッジの接続辺（top/right/bottom/left）を共通ロジックで常に動的に決定
-    const resolved = board.edges.map((edge) => {
+    const resolved = rawEdges.map(({ edge, aggregatedCount }) => {
       const srcR = rectMap.get(edge.source);
       const tgtR = rectMap.get(edge.target);
 
@@ -522,12 +668,13 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
 
       return {
         edge,
+        aggregatedCount,
         sourceHandle,
         targetHandle,
       };
     });
 
-    // 2. 案1：同じノードの同じ辺に集まる全エッジを収集し、相手ノードの位置順に等間隔分散
+    // 2. 同じノードの同じ辺に集まる全エッジを収集し、相手ノードの位置順に等間隔分散
     interface EndpointSlot {
       edgeId: string;
       end: 'source' | 'target';
@@ -578,7 +725,6 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
           ? (dim?.w ?? 276) * 0.62
           : (dim?.h ?? 160) * 0.6;
 
-      // 相手ノードの座標順に並べることでエッジ交差も同時に最小化（同座標時はedgeIdで順序安定化）
       slots.sort(
         (a, b) => a.otherCoord - b.otherCoord || a.edgeId.localeCompare(b.edgeId)
       );
@@ -593,7 +739,7 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
     }
 
     // 3. 最終エッジ配列を構築
-    return resolved.map(({ edge, sourceHandle, targetHandle }) => {
+    return resolved.map(({ edge, aggregatedCount, sourceHandle, targetHandle }) => {
       const d = edge.data;
       const relMeta =
         RELATION_TYPE_META[d?.relationType ?? 'neutral'] ??
@@ -606,29 +752,52 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
         searchQuery.trim() !== '' &&
         matchesEdgeSearch(edge, searchQuery);
 
+      const diffStatus: EdgeRenderMeta['diffStatus'] = boardDiff
+        ? edge.id.startsWith('diff_removed_')
+          ? 'removed'
+          : boardDiff.edgeStatusMap.get(edge.id) ?? 'unchanged'
+        : undefined;
+
+      const diffHex =
+        diffStatus === 'added'
+          ? '#10b981'
+          : diffStatus === 'changed'
+          ? '#f59e0b'
+          : diffStatus === 'removed'
+          ? '#f43f5e'
+          : null;
+
       const strokeHex = isSelectedEdge
         ? palette.selectedEdgeHex
+        : diffHex
+        ? diffHex
         : searchMatched
         ? '#f59e0b'
         : ACCENT_COLORS[colorKey]?.hex ?? palette.defaultEdgeHex;
-
-      const isConnectedToFocus =
-        activeFocusNodeId !== null &&
-        (edge.source === activeFocusNodeId || edge.target === activeFocusNodeId);
 
       let focusState: EdgeRenderMeta['focusState'] = 'normal';
       if (!isExporting) {
         if (hoveredEdgeId) {
           focusState = edge.id === hoveredEdgeId ? 'highlighted' : 'dimmed';
         } else if (activeFocusNodeId !== null) {
-          focusState = isConnectedToFocus ? 'highlighted' : 'dimmed';
+          focusState = focusConnectedEdgeIds.has(edge.id)
+            ? 'highlighted'
+            : 'dimmed';
+        } else if (boardDiff && diffStatus === 'unchanged') {
+          focusState = 'dimmed';
         }
       }
 
       const strength = d?.strength ?? relMeta.defaultStrength;
-      const baseWidth = 1.4 + strength * 0.55;
+      const baseWidth =
+        aggregatedCount && aggregatedCount > 1
+          ? Math.min(6, 2.2 + aggregatedCount * 0.65)
+          : 1.4 + strength * 0.55;
       const strokeWidth =
-        isSelectedEdge || searchMatched || focusState === 'highlighted'
+        isSelectedEdge ||
+        searchMatched ||
+        focusState === 'highlighted' ||
+        (diffStatus && diffStatus !== 'unchanged')
           ? Math.max(3.2, baseWidth + 1.0)
           : baseWidth;
 
@@ -640,10 +809,12 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
       const renderMeta: EdgeRenderMeta = {
         sourceOffset: offsetMap.get(`${edge.id}::source`) ?? 0,
         targetOffset: offsetMap.get(`${edge.id}::target`) ?? 0,
-        sourceShortName: getShortDisplayName(nodeMap.get(edge.source), entityMap),
-        targetShortName: getShortDisplayName(nodeMap.get(edge.target), entityMap),
+        sourceShortName: getShortDisplayName(visibleNodeMap.get(edge.source), entityMap),
+        targetShortName: getShortDisplayName(visibleNodeMap.get(edge.target), entityMap),
         focusState,
         searchMatched,
+        diffStatus,
+        aggregatedCount,
       };
 
       return {
@@ -652,10 +823,15 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
         type: 'relation',
         sourceHandle,
         targetHandle,
-        reconnectable: true,
+        reconnectable: !aggregatedCount && diffStatus !== 'removed',
         zIndex:
-          focusState === 'highlighted' || isSelectedEdge || searchMatched ? 12 : 5,
-        animated: Boolean(d?.animated),
+          focusState === 'highlighted' ||
+          isSelectedEdge ||
+          searchMatched ||
+          (diffStatus && diffStatus !== 'unchanged')
+            ? 12
+            : 5,
+        animated: Boolean(d?.animated) || diffStatus === 'added',
         data: {
           ...(d ?? {
             relationType: 'neutral',
@@ -685,16 +861,26 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
           ...edge.style,
           stroke: strokeHex,
           strokeWidth,
-          strokeDasharray: d?.dashed && !d?.zigzag ? '6 5' : undefined,
+          strokeDasharray:
+            diffStatus === 'removed'
+              ? '5 5'
+              : d?.dashed && !d?.zigzag
+              ? '6 5'
+              : undefined,
         },
       };
     });
   }, [
     board.edges,
-    board.nodes,
+    styledNodes,
     entityMap,
     palette,
     activeFocusNodeId,
+    focusHopDepth,
+    filterRelationType,
+    filterMinStrength,
+    nodeToCollapsedGroup,
+    boardDiff,
     selectedEdgeId,
     hoveredEdgeId,
     searchQuery,
@@ -719,24 +905,71 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
   );
 
   const handleDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
-    if (e.dataTransfer.types.includes('application/bondweaver-entity-id')) {
+    if (
+      e.dataTransfer.types.includes('application/bondweaver-entity-id') ||
+      e.dataTransfer.types.includes('Files')
+    ) {
       e.preventDefault();
       e.dataTransfer.dropEffect = 'copy';
     }
   }, []);
 
   const handleDrop = useCallback(
-    (e: React.DragEvent<HTMLDivElement>) => {
+    async (e: React.DragEvent<HTMLDivElement>) => {
       const entityId = e.dataTransfer.getData('application/bondweaver-entity-id');
-      if (!entityId) return;
+      if (entityId) {
+        e.preventDefault();
+        const pos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+        placeEntityOnActiveBoard(entityId, {
+          x: Math.round(pos.x - 135),
+          y: Math.round(pos.y - 70),
+        });
+        return;
+      }
+
+      // PNG / SVG（プロジェクト埋め込み画像）・JSON・GEDCOM の直接ドロップ読み込み
+      const file = e.dataTransfer.files?.[0];
+      if (!file) return;
       e.preventDefault();
-      const pos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
-      placeEntityOnActiveBoard(entityId, {
-        x: Math.round(pos.x - 135),
-        y: Math.round(pos.y - 70),
-      });
+      const lower = file.name.toLowerCase();
+      try {
+        if (lower.endsWith('.png')) {
+          const buf = await file.arrayBuffer();
+          const proj = extractProjectFromPngBuffer(buf);
+          if (proj) {
+            importProjectJson(proj);
+          } else {
+            alert('このPNG画像にはBondWeaverの編集データが埋め込まれていません。');
+          }
+        } else if (lower.endsWith('.svg')) {
+          const text = await file.text();
+          const proj = extractProjectFromSvgString(text);
+          if (proj) {
+            importProjectJson(proj);
+          } else {
+            alert('このSVG画像にはBondWeaverの編集データが埋め込まれていません。');
+          }
+        } else if (lower.endsWith('.json')) {
+          const text = await file.text();
+          const proj = parseImportedProjectJson(text);
+          if (proj) importProjectJson(proj);
+        } else if (lower.endsWith('.ged')) {
+          const text = await file.text();
+          const parsed = parseGedcomImport(text);
+          if (parsed.nodes.length > 0) {
+            importParsedQuickData(parsed, { autoLayout: 'genogram' });
+          }
+        }
+      } catch {
+        // ignore
+      }
     },
-    [screenToFlowPosition, placeEntityOnActiveBoard]
+    [
+      screenToFlowPosition,
+      placeEntityOnActiveBoard,
+      importProjectJson,
+      importParsedQuickData,
+    ]
   );
 
   const multiIds = useMemo(
@@ -757,6 +990,38 @@ export const EcoMapCanvas: React.FC<EcoMapCanvasProps> = ({
     >
       {/* 折りたたみ可能な凡例（使用中の関係種別・記号のみ表示） */}
       {!isExporting && <MapLegend edges={board.edges} />}
+
+      {/* ボード間関係性差分（Diff）比較バナー */}
+      {!isExporting && boardDiff && diffBaseBoard && (
+        <div
+          className={`pointer-events-auto absolute left-1/2 top-3 z-30 -translate-x-1/2 flex flex-wrap items-center gap-2 rounded-xl border px-3 py-1.5 text-[11px] shadow-xl ${
+            palette.isLight
+              ? 'border-indigo-300 bg-white/95 text-slate-800'
+              : 'border-indigo-500/40 bg-slate-900/95 text-slate-100'
+          }`}
+        >
+          <span className="font-bold text-indigo-500">
+            差分比較: 「{diffBaseBoard.name}」→「{board.name}」
+          </span>
+          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-bold text-emerald-500">
+            +新規 {boardDiff.counts.added}
+          </span>
+          <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-bold text-amber-500">
+            変化 {boardDiff.counts.changed}
+          </span>
+          <span className="rounded-full bg-rose-500/15 px-2 py-0.5 font-bold text-rose-500">
+            消滅 {boardDiff.counts.removed}
+          </span>
+          <button
+            type="button"
+            onClick={() => setDiffCompareBoardId(null)}
+            className="ml-1 inline-flex items-center gap-0.5 rounded-md bg-slate-500/20 px-2 py-0.5 font-semibold hover:bg-slate-500/35 transition"
+          >
+            <X className="h-3 w-3" />
+            比較終了
+          </button>
+        </div>
+      )}
 
       {/* 複数選択時のフローティング整列・一括操作バー */}
       {!isExporting && multiSelectedCardNodes.length >= 2 && !connectMode && (

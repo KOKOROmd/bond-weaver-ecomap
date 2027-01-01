@@ -14,6 +14,10 @@ import {
   type LegendEntry,
 } from '../components/canvas/MapLegend';
 import { formatEntityAffiliations } from './affiliations';
+import {
+  embedProjectInPngDataUrl,
+  embedProjectInSvgString,
+} from './imageEmbed';
 
 function sanitizeMermaid(text: string): string {
   return text.replace(/"/g, '”').replace(/\r?\n/g, ' ').trim();
@@ -438,6 +442,7 @@ export async function exportBoardAsImage(
     edges?: AppEcoEdge[];
     includeLegend?: boolean;
     isLight?: boolean;
+    embedProject?: EcoMapProject;
   }
 ): Promise<void> {
   const viewportEl = canvasWrapperEl.querySelector(
@@ -527,6 +532,22 @@ export async function exportBoardAsImage(
         dataUrl = header + encodeURIComponent(updated);
       } catch {
         // 凡例合成失敗時は元SVGをそのまま出力
+      }
+    }
+  }
+
+  if (optionsExtra?.embedProject) {
+    if (format === 'png') {
+      dataUrl = embedProjectInPngDataUrl(dataUrl, optionsExtra.embedProject);
+    } else if (format === 'svg' && dataUrl.startsWith('data:image/svg+xml')) {
+      try {
+        const commaIdx = dataUrl.indexOf(',');
+        const header = dataUrl.slice(0, commaIdx + 1);
+        const body = decodeURIComponent(dataUrl.slice(commaIdx + 1));
+        const updated = embedProjectInSvgString(body, optionsExtra.embedProject);
+        dataUrl = header + encodeURIComponent(updated);
+      } catch {
+        // 埋め込み失敗時は元SVGをそのまま出力
       }
     }
   }
