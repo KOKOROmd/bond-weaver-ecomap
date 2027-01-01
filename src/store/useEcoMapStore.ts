@@ -46,7 +46,18 @@ interface BoardSnapshot {
   boardId: string;
   nodes: AppEcoNode[];
   edges: AppEcoEdge[];
+  entities: EntityProfile[];
 }
+
+export type MultiAlignMode =
+  | 'left'
+  | 'centerX'
+  | 'right'
+  | 'top'
+  | 'centerY'
+  | 'bottom'
+  | 'distributeH'
+  | 'distributeV';
 
 interface StoredState {
   projects: EcoMapProject[];
@@ -84,13 +95,60 @@ function loadInitialState(): StoredState {
   return { projects: [sample], activeProjectId: sample.id, uiTheme };
 }
 
-function persistProjects(projects: EcoMapProject[], activeProjectId: string) {
+function persistProjects(
+  projects: EcoMapProject[],
+  activeProjectId: string
+): string | null {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(projects));
     localStorage.setItem(ACTIVE_PROJECT_KEY, activeProjectId);
+    return null;
   } catch (e) {
     console.warn('Failed to save ecomap projects:', e);
+    return '保存できていません（ブラウザの保存容量上限に達した可能性があります）。JSONで書き出してください。';
   }
+}
+
+/**
+ * 指定座標（主に現在の画面中央）付近で、既存カードノードと重ならない空き位置を探す
+ */
+function findOpenPositionNear(
+  nodes: AppEcoNode[],
+  center: { x: number; y: number } | null
+): { x: number; y: number } {
+  const cardNodes = nodes.filter((n) => n.data.kind !== 'group');
+  const baseX = center ? Math.round(center.x - 135) : 160;
+  const baseY = center ? Math.round(center.y - 80) : 110;
+
+  const isOccupied = (x: number, y: number) =>
+    cardNodes.some(
+      (n) => Math.abs(n.position.x - x) < 250 && Math.abs(n.position.y - y) < 155
+    );
+
+  if (!isOccupied(baseX, baseY)) {
+    return { x: baseX, y: baseY };
+  }
+
+  // 螺旋状に空き位置を探索
+  const stepX = 300;
+  const stepY = 200;
+  for (let ring = 1; ring <= 8; ring++) {
+    for (let dx = -ring; dx <= ring; dx++) {
+      for (let dy = -ring; dy <= ring; dy++) {
+        if (Math.abs(dx) !== ring && Math.abs(dy) !== ring) continue;
+        const cx = baseX + dx * stepX;
+        const cy = baseY + dy * stepY;
+        if (!isOccupied(cx, cy)) {
+          return { x: cx, y: cy };
+        }
+      }
+    }
+  }
+
+  return {
+    x: baseX + ((cardNodes.length % 5) - 2) * 60,
+    y: baseY + Math.floor(cardNodes.length / 5) * 60,
+  };
 }
 
 export interface EcoMapStoreState {
@@ -102,13 +160,19 @@ export interface EcoMapStoreState {
   selectedNodeId: string | null;
   selectedEdgeId: string | null;
   hoveredNodeId: string | null;
+  hoveredEdgeId: string | null;
   focusHighlightEnabled: boolean;
   connectMode: boolean;
   connectSourceNodeId: string | null;
   defaultRelationType: RelationType;
   pendingFocusNodeId: string | null;
+  pendingFocusEdgeId: string | null;
   pendingFitView: boolean;
   boardHistory: string[];
+  viewportCenter: { x: number; y: number } | null;
+  storageError: string | null;
+  isExporting: boolean;
+  isCompactZoom: boolean;
 
   // Undo / Redo (現在のボード単位)
   past: BoardSnapshot[];
@@ -197,11 +261,19 @@ export interface EcoMapStoreState {
 
   // Selection & Connect Mode
   setSelectedNodeId: (id: string | null) => void;
-  setSelectedEdgeId: (id: string | null) => void;
+  setSelectedEdgeId: (id: string | null, focusOnCanvas?: boolean) => void;
   setHoveredNodeId: (id: string | null) => void;
+  setHoveredEdgeId: (id: string | null) => void;
   setFocusHighlightEnabled: (enabled: boolean) => void;
   setConnectMode: (enabled: boolean) => void;
   setDefaultRelationType: (type: RelationType) => void;
+  setViewportCenter: (pos: { x: number; y: number }) => void;
+  clearStorageError: () => void;
+  setIsExporting: (exporting: boolean) => void;
+  setIsCompactZoom: (compact: boolean) => void;
+  clearPendingFocusEdge: () => void;
+  requestFocusNode: (nodeId: string) => void;
+  requestFocusEdge: (edgeId: string) => void;
   startConnectFromNode: (nodeId: string) => void;
   handleConnectClickOnNode: (targetNodeId: string) => void;
   connectNodesDirect: (
@@ -218,7 +290,7 @@ export interface EcoMapStoreState {
   setFilterKind: (kind: EcoNodeKind | '') => void;
 
   // History
-  pushSnapshot: () => void;
+  pushSnapshot: (coalesceKey?: string) => void;
   undo: () => void;
   redo: () => void;
 
@@ -260,11 +332,16 @@ export interface EcoMapStoreState {
   swapEdgeDirection: (edgeId: string) => void;
   deleteEdge: (edgeId: string) => void;
 
-  // Auto layouts
+  // Auto layouts & Multi-select batch actions
   autoLayoutActiveBoard: (
     mode: 'radial' | 'circle' | 'affiliation' | 'genogram'
   ) => void;
   resolveOverlapsActiveBoard: () => void;
+  alignSelectedNodes: (nodeIds: string[], mode: MultiAlignMode) => void;
+  groupSelectedNodes: (nodeIds: string[]) => void;
+  updateMultipleNodesColor: (nodeIds: string[], color: AccentColor) => void;
+  setMultipleNodesMinimized: (nodeIds: string[], minimized: boolean) => void;
+  deleteMultipleNodes: (nodeIds: string[]) => void;
 }
 
 const initial = loadInitialState();
@@ -296,6 +373,9 @@ function buildDefaultEdgeData(
 }
 
 export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
+  let lastSnapshotKey: string | null = null;
+  let lastSnapshotTime = 0;
+
   const updateActiveProject = (
     updater: (proj: EcoMapProject) => EcoMapProject
   ) => {
@@ -305,8 +385,8 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
           ? { ...updater(p), updatedAt: new Date().toISOString() }
           : p
       );
-      persistProjects(nextProjects, state.activeProjectId);
-      return { projects: nextProjects };
+      const err = persistProjects(nextProjects, state.activeProjectId);
+      return { projects: nextProjects, storageError: err };
     });
   };
 
@@ -328,13 +408,19 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
     selectedNodeId: null,
     selectedEdgeId: null,
     hoveredNodeId: null,
+    hoveredEdgeId: null,
     focusHighlightEnabled: true,
     connectMode: false,
     connectSourceNodeId: null,
     defaultRelationType: 'trust',
     pendingFocusNodeId: null,
+    pendingFocusEdgeId: null,
     pendingFitView: false,
     boardHistory: [],
+    viewportCenter: null,
+    storageError: null,
+    isExporting: false,
+    isCompactZoom: false,
     past: [],
     future: [],
     searchQuery: '',
@@ -567,6 +653,8 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
     },
 
     updateEntity: (entityId, patch) => {
+      const keys = Object.keys(patch).sort().join(',');
+      get().pushSnapshot(`entity:${entityId}:${keys}`);
       const now = new Date().toISOString();
       updateActiveProject((proj) => ({
         ...proj,
@@ -577,6 +665,7 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
     },
 
     deleteEntity: (entityId) => {
+      get().pushSnapshot();
       updateActiveProject((proj) => ({
         ...proj,
         entities: proj.entities.filter((e) => e.id !== entityId),
@@ -617,11 +706,8 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
       }
 
       get().pushSnapshot();
-      const cardCount = board.nodes.filter((n) => n.data.kind !== 'group').length;
-      const pos = position ?? {
-        x: 180 + (cardCount % 4) * 300,
-        y: 120 + Math.floor(cardCount / 4) * 210,
-      };
+      const pos =
+        position ?? findOpenPositionNear(board.nodes, get().viewportCenter);
       const nodeId = `node_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
       const newNode: AppEcoNode = {
         id: nodeId,
@@ -641,7 +727,8 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
       set({
         selectedNodeId: nodeId,
         selectedEdgeId: null,
-        pendingFocusNodeId: nodeId,
+        // 明示座標（D&D）や現在画面内への配置時は不要な視点移動をしない
+        pendingFocusNodeId: position ? null : get().viewportCenter ? null : nodeId,
       });
       return nodeId;
     },
@@ -950,10 +1037,24 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
 
     setSelectedNodeId: (id) =>
       set({ selectedNodeId: id, selectedEdgeId: id ? null : get().selectedEdgeId }),
-    setSelectedEdgeId: (id) =>
-      set({ selectedEdgeId: id, selectedNodeId: id ? null : get().selectedNodeId }),
+    setSelectedEdgeId: (id, focusOnCanvas = false) =>
+      set({
+        selectedEdgeId: id,
+        selectedNodeId: id ? null : get().selectedNodeId,
+        pendingFocusEdgeId: focusOnCanvas && id ? id : get().pendingFocusEdgeId,
+      }),
     setHoveredNodeId: (id) => set({ hoveredNodeId: id }),
+    setHoveredEdgeId: (id) => set({ hoveredEdgeId: id }),
     setFocusHighlightEnabled: (enabled) => set({ focusHighlightEnabled: enabled }),
+    setViewportCenter: (pos) => set({ viewportCenter: pos }),
+    clearStorageError: () => set({ storageError: null }),
+    setIsExporting: (exporting) => set({ isExporting: exporting }),
+    setIsCompactZoom: (compact) => set({ isCompactZoom: compact }),
+    clearPendingFocusEdge: () => set({ pendingFocusEdgeId: null }),
+    requestFocusNode: (nodeId) =>
+      set({ selectedNodeId: nodeId, selectedEdgeId: null, pendingFocusNodeId: nodeId }),
+    requestFocusEdge: (edgeId) =>
+      set({ selectedEdgeId: edgeId, selectedNodeId: null, pendingFocusEdgeId: edgeId }),
 
     setConnectMode: (enabled) =>
       set({
@@ -1070,12 +1171,26 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
     setFilterAffiliation: (aff) => set({ filterAffiliation: aff }),
     setFilterKind: (kind) => set({ filterKind: kind }),
 
-    pushSnapshot: () => {
+    pushSnapshot: (coalesceKey) => {
+      const now = Date.now();
+      if (
+        coalesceKey &&
+        coalesceKey === lastSnapshotKey &&
+        now - lastSnapshotTime < 2000
+      ) {
+        lastSnapshotTime = now;
+        return;
+      }
+      lastSnapshotKey = coalesceKey ?? null;
+      lastSnapshotTime = now;
+
+      const proj = get().getActiveProject();
       const board = get().getActiveBoard();
       const snap: BoardSnapshot = {
         boardId: board.id,
         nodes: JSON.parse(JSON.stringify(board.nodes)),
         edges: JSON.parse(JSON.stringify(board.edges)),
+        entities: JSON.parse(JSON.stringify(proj.entities)),
       };
       set((state) => ({
         past: [...state.past.slice(-29), snap],
@@ -1085,21 +1200,33 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
 
     undo: () => {
       const { past, future } = get();
+      const proj = get().getActiveProject();
       const board = get().getActiveBoard();
       const validPast = past.filter((s) => s.boardId === board.id);
       if (validPast.length === 0) return;
 
+      lastSnapshotKey = null;
       const previous = validPast[validPast.length - 1];
       const currentSnap: BoardSnapshot = {
         boardId: board.id,
         nodes: JSON.parse(JSON.stringify(board.nodes)),
         edges: JSON.parse(JSON.stringify(board.edges)),
+        entities: JSON.parse(JSON.stringify(proj.entities)),
       };
 
-      updateActiveBoard((b) => ({
-        ...b,
-        nodes: previous.nodes,
-        edges: previous.edges,
+      updateActiveProject((p) => ({
+        ...p,
+        entities: previous.entities,
+        boards: p.boards.map((b) =>
+          b.id === board.id
+            ? {
+                ...b,
+                nodes: previous.nodes,
+                edges: previous.edges,
+                updatedAt: new Date().toISOString(),
+              }
+            : b
+        ),
       }));
 
       set({
@@ -1112,21 +1239,33 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
 
     redo: () => {
       const { past, future } = get();
+      const proj = get().getActiveProject();
       const board = get().getActiveBoard();
       const validFuture = future.filter((s) => s.boardId === board.id);
       if (validFuture.length === 0) return;
 
+      lastSnapshotKey = null;
       const nextSnap = validFuture[0];
       const currentSnap: BoardSnapshot = {
         boardId: board.id,
         nodes: JSON.parse(JSON.stringify(board.nodes)),
         edges: JSON.parse(JSON.stringify(board.edges)),
+        entities: JSON.parse(JSON.stringify(proj.entities)),
       };
 
-      updateActiveBoard((b) => ({
-        ...b,
-        nodes: nextSnap.nodes,
-        edges: nextSnap.edges,
+      updateActiveProject((p) => ({
+        ...p,
+        entities: nextSnap.entities,
+        boards: p.boards.map((b) =>
+          b.id === board.id
+            ? {
+                ...b,
+                nodes: nextSnap.nodes,
+                edges: nextSnap.edges,
+                updatedAt: new Date().toISOString(),
+              }
+            : b
+        ),
       }));
 
       set({
@@ -1257,18 +1396,21 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
     addNodeWithNewEntity: (kind, position, entityOverrides = {}) => {
       get().pushSnapshot();
       const board = get().getActiveBoard();
-      const cardCount = board.nodes.filter((n) => n.data.kind !== 'group').length;
-      const pos = position ?? {
-        x: 160 + (cardCount % 4) * 290,
-        y: 110 + Math.floor(cardCount / 4) * 210,
-      };
+      const pos =
+        position ?? findOpenPositionNear(board.nodes, get().viewportCenter);
       const nodeId = `node_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
 
       if (kind === 'group') {
+        const vpCenter = get().viewportCenter;
+        const groupPos = position ?? (
+          vpCenter
+            ? { x: Math.round(vpCenter.x - 320), y: Math.round(vpCenter.y - 160) }
+            : { x: 60, y: 60 }
+        );
         const groupNode: AppEcoNode = {
           id: nodeId,
           type: 'groupFrame',
-          position: position ?? { x: 60, y: 60 },
+          position: groupPos,
           style: { width: 640, height: 320 },
           zIndex: -10,
           data: {
@@ -1314,6 +1456,9 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
       const parent = board.nodes.find((n) => n.id === parentNodeId);
       if (!parent) return;
 
+      // 1操作＝1履歴にするため、ここで1回だけスナップショットを積む
+      get().pushSnapshot();
+
       const parentEntity = get().getEntityById(parent.data.entityId);
       const existingOutCount = board.edges.filter(
         (e) => e.source === parentNodeId || e.target === parentNodeId
@@ -1325,16 +1470,36 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
         y: Math.round(parent.position.y + Math.sin(angle) * dist),
       };
 
-      const newNodeId = get().addNodeWithNewEntity('character', pos, {
+      const entity = get().createEntity('character', {
         affiliation: parentEntity?.affiliation ?? '',
       });
-      const edgeId = get().connectNodesDirect(parentNodeId, newNodeId, {
-        relationType: relationType ?? get().defaultRelationType,
-        label,
-      });
-      if (edgeId) {
-        set({ selectedNodeId: newNodeId, selectedEdgeId: null });
-      }
+      const newNodeId = `node_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+      const newNode: AppEcoNode = {
+        id: newNodeId,
+        type: 'characterCard',
+        position: pos,
+        data: {
+          kind: 'character',
+          entityId: entity.id,
+          statusNote: '',
+        },
+      };
+      const relType = relationType ?? get().defaultRelationType;
+      const edgeId = `rel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const newEdge: AppEcoEdge = {
+        id: edgeId,
+        source: parentNodeId,
+        target: newNodeId,
+        type: 'relation',
+        data: buildDefaultEdgeData(relType, { label }),
+      };
+
+      updateActiveBoard((b) => ({
+        ...b,
+        nodes: [...b.nodes, newNode],
+        edges: [...b.edges, newEdge],
+      }));
+      set({ selectedNodeId: newNodeId, selectedEdgeId: null });
     },
 
     addGroupFrameBatch: ({ titles, orientation, color }) => {
@@ -1412,6 +1577,8 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
     },
 
     updateNodeData: (nodeId, patch) => {
+      const keys = Object.keys(patch).sort().join(',');
+      get().pushSnapshot(`node:${nodeId}:${keys}`);
       updateActiveBoard((b) => ({
         ...b,
         nodes: b.nodes.map((n) =>
@@ -1624,6 +1791,8 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
     },
 
     updateEdgeData: (edgeId, patch) => {
+      const keys = Object.keys(patch).sort().join(',');
+      get().pushSnapshot(`edge:${edgeId}:${keys}`);
       updateActiveBoard((b) => ({
         ...b,
         edges: b.edges.map((e) => {
@@ -1738,6 +1907,194 @@ export const useEcoMapStore = create<EcoMapStoreState>((set, get) => {
       );
       updateActiveBoard((b) => ({ ...b, nodes: nextNodes }));
       set({ pendingFitView: true });
+    },
+
+    alignSelectedNodes: (nodeIds, mode) => {
+      if (nodeIds.length < 2) return;
+      const proj = get().getActiveProject();
+      const board = get().getActiveBoard();
+      const entityMap = new Map(proj.entities.map((e) => [e.id, e]));
+      const idSet = new Set(nodeIds);
+      const targets = board.nodes.filter(
+        (n) => idSet.has(n.id) && n.data.kind !== 'group'
+      );
+      if (targets.length < 2) return;
+
+      get().pushSnapshot();
+      const boxes = targets.map((n) => {
+        const dim = getEcoNodeDimensions(n, entityMap);
+        return {
+          id: n.id,
+          x: n.position.x,
+          y: n.position.y,
+          w: dim.width,
+          h: dim.height,
+        };
+      });
+
+      const posMap = new Map<string, { x: number; y: number }>();
+      const minX = Math.min(...boxes.map((b) => b.x));
+      const maxX = Math.max(...boxes.map((b) => b.x + b.w));
+      const minY = Math.min(...boxes.map((b) => b.y));
+      const maxY = Math.max(...boxes.map((b) => b.y + b.h));
+      const midX = (minX + maxX) / 2;
+      const midY = (minY + maxY) / 2;
+
+      if (mode === 'left') {
+        boxes.forEach((b) => posMap.set(b.id, { x: Math.round(minX), y: b.y }));
+      } else if (mode === 'right') {
+        boxes.forEach((b) => posMap.set(b.id, { x: Math.round(maxX - b.w), y: b.y }));
+      } else if (mode === 'centerX') {
+        boxes.forEach((b) => posMap.set(b.id, { x: Math.round(midX - b.w / 2), y: b.y }));
+      } else if (mode === 'top') {
+        boxes.forEach((b) => posMap.set(b.id, { x: b.x, y: Math.round(minY) }));
+      } else if (mode === 'bottom') {
+        boxes.forEach((b) => posMap.set(b.id, { x: b.x, y: Math.round(maxY - b.h) }));
+      } else if (mode === 'centerY') {
+        boxes.forEach((b) => posMap.set(b.id, { x: b.x, y: Math.round(midY - b.h / 2) }));
+      } else if (mode === 'distributeH') {
+        const sorted = [...boxes].sort((a, b) => a.x - b.x);
+        const totalW = sorted.reduce((acc, b) => acc + b.w, 0);
+        const span = Math.max(totalW + (sorted.length - 1) * 36, maxX - minX);
+        const gap = (span - totalW) / (sorted.length - 1);
+        let cursor = sorted[0].x;
+        sorted.forEach((b) => {
+          posMap.set(b.id, { x: Math.round(cursor), y: b.y });
+          cursor += b.w + gap;
+        });
+      } else if (mode === 'distributeV') {
+        const sorted = [...boxes].sort((a, b) => a.y - b.y);
+        const totalH = sorted.reduce((acc, b) => acc + b.h, 0);
+        const span = Math.max(totalH + (sorted.length - 1) * 36, maxY - minY);
+        const gap = (span - totalH) / (sorted.length - 1);
+        let cursor = sorted[0].y;
+        sorted.forEach((b) => {
+          posMap.set(b.id, { x: b.x, y: Math.round(cursor) });
+          cursor += b.h + gap;
+        });
+      }
+
+      updateActiveBoard((b) => {
+        let nextNodes = b.nodes.map((n) => {
+          const np = posMap.get(n.id);
+          return np ? { ...n, position: np } : n;
+        });
+        nextNodes = fitGroupsToLinkedNodes(nextNodes, entityMap);
+        return { ...b, nodes: nextNodes };
+      });
+    },
+
+    groupSelectedNodes: (nodeIds) => {
+      if (nodeIds.length < 1) return;
+      const proj = get().getActiveProject();
+      const board = get().getActiveBoard();
+      const entityMap = new Map(proj.entities.map((e) => [e.id, e]));
+      const idSet = new Set(nodeIds);
+      const targets = board.nodes.filter(
+        (n) => idSet.has(n.id) && n.data.kind !== 'group'
+      );
+      if (targets.length === 0) return;
+
+      get().pushSnapshot();
+      const groupId = `grp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+      const groupNode: AppEcoNode = {
+        id: groupId,
+        type: 'groupFrame',
+        position: { x: targets[0].position.x - 32, y: targets[0].position.y - 72 },
+        style: { width: 420, height: 280 },
+        zIndex: -10,
+        data: {
+          kind: 'group',
+          title: '新しいグループ枠',
+          groupSubtitle: '',
+          affiliationTag: '',
+          color: 'sky',
+          groupWidth: 420,
+          groupHeight: 280,
+        },
+      };
+
+      updateActiveBoard((b) => {
+        const withGroup: AppEcoNode[] = [
+          groupNode,
+          ...b.nodes.map((n) =>
+            idSet.has(n.id) && n.data.kind !== 'group'
+              ? { ...n, data: { ...n.data, linkedGroupId: groupId } }
+              : n
+          ),
+        ];
+        const fitted = fitGroupsToLinkedNodes(withGroup, entityMap, groupId);
+        return { ...b, nodes: fitted };
+      });
+      set({ selectedNodeId: groupId, selectedEdgeId: null });
+    },
+
+    updateMultipleNodesColor: (nodeIds, color) => {
+      if (nodeIds.length === 0) return;
+      const board = get().getActiveBoard();
+      const idSet = new Set(nodeIds);
+      const entityIds = new Set<string>();
+      board.nodes.forEach((n) => {
+        if (idSet.has(n.id) && n.data.entityId) {
+          entityIds.add(n.data.entityId);
+        }
+      });
+
+      get().pushSnapshot();
+      const now = new Date().toISOString();
+      updateActiveProject((p) => ({
+        ...p,
+        entities: p.entities.map((e) =>
+          entityIds.has(e.id) ? { ...e, color, updatedAt: now } : e
+        ),
+        boards: p.boards.map((b) =>
+          b.id === p.activeBoardId
+            ? {
+                ...b,
+                nodes: b.nodes.map((n) =>
+                  idSet.has(n.id)
+                    ? { ...n, data: { ...n.data, color } }
+                    : n
+                ),
+                updatedAt: now,
+              }
+            : b
+        ),
+      }));
+    },
+
+    setMultipleNodesMinimized: (nodeIds, minimized) => {
+      if (nodeIds.length === 0) return;
+      const idSet = new Set(nodeIds);
+      get().pushSnapshot();
+      updateActiveBoard((b) => ({
+        ...b,
+        nodes: b.nodes.map((n) =>
+          idSet.has(n.id) && n.data.kind !== 'group'
+            ? { ...n, data: { ...n.data, minimized } }
+            : n
+        ),
+      }));
+    },
+
+    deleteMultipleNodes: (nodeIds) => {
+      if (nodeIds.length === 0) return;
+      const idSet = new Set(nodeIds);
+      get().pushSnapshot();
+      updateActiveBoard((b) => ({
+        ...b,
+        nodes: b.nodes
+          .filter((n) => !idSet.has(n.id))
+          .map((n) =>
+            n.data.linkedGroupId && idSet.has(n.data.linkedGroupId)
+              ? { ...n, data: { ...n.data, linkedGroupId: undefined } }
+              : n
+          ),
+        edges: b.edges.filter(
+          (e) => !idSet.has(e.source) && !idSet.has(e.target)
+        ),
+      }));
+      set({ selectedNodeId: null, selectedEdgeId: null });
     },
   };
 });

@@ -52,7 +52,10 @@ export const CustomFieldsModal: React.FC<CustomFieldsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+    <div
+      data-modal-open="true"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+    >
       <div
         className={`flex max-h-[88vh] w-full max-w-2xl flex-col rounded-2xl border shadow-2xl ${palette.modalBgClass}`}
       >

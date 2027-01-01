@@ -181,6 +181,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const subCardCls = isLight
     ? 'border-slate-200/90 bg-white/60'
     : 'border-slate-800 bg-slate-950/60';
+  const activeIndigoBtnCls = isLight
+    ? 'border-indigo-500 bg-indigo-100 text-indigo-800'
+    : 'border-indigo-500 bg-indigo-500/20 text-indigo-200';
+  const activeAmberBtnCls = isLight
+    ? 'border-amber-500 bg-amber-100 text-amber-900'
+    : 'border-amber-400 bg-amber-500/20 text-amber-300';
+  const accentIndigoText = isLight ? 'text-indigo-700' : 'text-indigo-400';
+  const accentAmberText = isLight ? 'text-amber-700' : 'text-amber-400';
 
   const getNodeName = (nodeId: string) => {
     const n = board.nodes.find((x) => x.id === nodeId);
@@ -217,11 +225,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
           {/* 接続ペアと向き反転 */}
           <div className={`rounded-xl border p-3 space-y-2 ${subCardCls}`}>
-            <div className="flex items-center justify-between gap-2 font-bold">
+            <div className="flex items-center justify-between font-bold">
               <button
                 type="button"
                 onClick={() => setSelectedNodeId(selectedEdge.source)}
-                className="truncate text-indigo-400 hover:underline"
+                className={`truncate ${accentIndigoText} hover:underline`}
               >
                 {srcName}
               </button>
@@ -235,7 +243,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedNodeId(selectedEdge.target)}
-                className="truncate text-indigo-400 hover:underline"
+                className={`truncate ${accentIndigoText} hover:underline`}
               >
                 {tgtName}
               </button>
@@ -266,7 +274,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     onClick={() => updateEdgeData(selectedEdge.id, { relationType: rt })}
                     className={`rounded-lg border px-2 py-1.5 text-left text-[11px] font-semibold transition ${
                       active
-                        ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
+                        ? activeIndigoBtnCls
                         : `${borderCls} hover:border-slate-500`
                     }`}
                   >
@@ -286,7 +294,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           {/* ジェノグラム記号（婚姻・別居・離婚・親子・親密・癒着・断絶） */}
           <div className={`rounded-xl border p-3 space-y-2 ${subCardCls}`}>
             <div className="flex items-center justify-between">
-              <label className="text-[11px] font-bold text-amber-400">
+              <label className={`text-[11px] font-bold ${accentAmberText}`}>
                 ジェノグラム記号（家族図）
               </label>
               <span className="text-[10px] text-slate-400">
@@ -328,7 +336,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       }}
                       className={`rounded-lg border px-2 py-1 text-left text-[11px] font-semibold transition ${
                         active
-                          ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                          ? activeAmberBtnCls
                           : `${borderCls} hover:border-slate-500`
                       }`}
                     >
@@ -362,7 +370,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   }
                   className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
                     direction === opt.v
-                      ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
+                      ? activeIndigoBtnCls
                       : `${borderCls} hover:border-slate-500`
                   }`}
                 >
@@ -440,7 +448,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   onClick={() => updateEdgeData(selectedEdge.id, { strength: n })}
                   className={`flex-1 rounded-lg border py-1 text-xs font-bold transition ${
                     (d?.strength ?? 3) === n
-                      ? 'border-amber-400 bg-amber-500/20 text-amber-400'
+                      ? activeAmberBtnCls
                       : `${borderCls}`
                   }`}
                 >
@@ -506,7 +514,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     }
                     className={`flex-1 rounded border py-1 text-[11px] ${
                       (d?.curveStyle ?? 'bezier') === s.v
-                        ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
+                        ? activeIndigoBtnCls
                         : `${borderCls}`
                     }`}
                   >
@@ -655,14 +663,18 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           {/* 枠とノードのリンク管理パネル */}
           <div className={`rounded-xl border p-3 space-y-2.5 ${subCardCls}`}>
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-indigo-400">
+              <span className={`text-[11px] font-bold ${accentIndigoText}`}>
                 リンク済みノード ({linkedNodes.length}件)
               </span>
               {linkedNodes.length > 0 && (
                 <button
                   type="button"
                   onClick={() => fitGroupToMembers(selectedNode.id)}
-                  className="rounded bg-indigo-600/20 px-2 py-0.5 text-[10.5px] font-semibold text-indigo-400 hover:bg-indigo-600 hover:text-white transition"
+                  className={`rounded px-2 py-0.5 text-[10.5px] font-semibold transition ${
+                    isLight
+                      ? 'bg-indigo-100 text-indigo-800 hover:bg-indigo-600 hover:text-white'
+                      : 'bg-indigo-600/20 text-indigo-400 hover:bg-indigo-600 hover:text-white'
+                  }`}
                 >
                   枠を自動フィット
                 </button>
@@ -827,7 +839,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             }`}
           >
             <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-400">
+              <span className={`inline-flex items-center gap-1 text-[11px] font-bold ${accentAmberText}`}>
                 <Star
                   className={`h-3 w-3 ${
                     selectedNode.data.isFocus ? 'fill-amber-400' : ''
@@ -1068,7 +1080,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             {selectedEntity.kind === 'character' && (
               <div className={`rounded-xl border p-2.5 space-y-2 ${subCardCls}`}>
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-amber-400">
+                  <span className={`text-[11px] font-bold ${accentAmberText}`}>
                     ジェノグラム設定（家族図記号）
                   </span>
                   <span className="text-[10px] text-slate-400">
@@ -1086,7 +1098,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     }
                     className={`rounded-lg border py-1 text-[10.5px] font-semibold transition ${
                       !selectedEntity.genogramGender
-                        ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
+                        ? activeIndigoBtnCls
                         : `${borderCls} hover:border-slate-500`
                     }`}
                   >
@@ -1106,7 +1118,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                         title={GENOGRAM_GENDER_META[g].label}
                         className={`rounded-lg border py-1 text-[11px] font-bold transition ${
                           active
-                            ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                            ? activeAmberBtnCls
                             : `${borderCls} hover:border-slate-500`
                         }`}
                       >
@@ -1195,7 +1207,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 {selectedEntity.tags.map((t) => (
                   <span
                     key={t}
-                    className="inline-flex items-center gap-1 rounded-full bg-indigo-500/20 px-2 py-0.5 text-[10.5px] text-indigo-300"
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                      isLight
+                        ? 'bg-indigo-100 text-indigo-800'
+                        : 'bg-indigo-500/20 text-indigo-300'
+                    }`}
                   >
                     #{t}
                     <button
@@ -1326,7 +1342,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               <button
                 type="button"
                 onClick={onOpenCustomFields}
-                className="inline-flex items-center gap-1 text-[11px] text-indigo-400 hover:underline"
+                className={`inline-flex items-center gap-1 text-[11px] ${accentIndigoText} hover:underline`}
               >
                 <SlidersHorizontal className="h-3 w-3" />
                 項目を編集
@@ -1408,7 +1424,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 <button
                   type="button"
                   onClick={() => startConnectFromNode(selectedNode.id)}
-                  className="inline-flex items-center gap-1 rounded bg-emerald-600/20 px-1.5 py-0.5 text-[10.5px] font-semibold text-emerald-400 hover:bg-emerald-600 hover:text-white transition"
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-semibold transition ${
+                    isLight
+                      ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-600 hover:text-white'
+                      : 'bg-emerald-600/20 text-emerald-400 hover:bg-emerald-600 hover:text-white'
+                  }`}
                 >
                   <Link2 className="h-3 w-3" />
                   クリック接続
@@ -1548,7 +1568,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
       <div className="flex-1 overflow-y-auto p-4 space-y-5 text-xs">
         <div className={`rounded-xl border p-3 space-y-2.5 ${subCardCls}`}>
-          <div className="text-[11px] font-bold text-indigo-400">
+          <div className={`text-[11px] font-bold ${accentIndigoText}`}>
             現在のエコマップ情報
           </div>
           <div className="space-y-1">

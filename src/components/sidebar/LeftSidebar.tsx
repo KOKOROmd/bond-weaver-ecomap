@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Users,
   Plus,
@@ -63,6 +63,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ onOpenMatrix }) => {
 
   const [activeTab, setActiveTab] = useState<'boards' | 'roster'>('boards');
   const [rosterSearch, setRosterSearch] = useState('');
+  const [unplacedOnly, setUnplacedOnly] = useState(false);
 
   const [showAddBoard, setShowAddBoard] = useState(false);
   const [newBoardName, setNewBoardName] = useState('');
@@ -73,6 +74,18 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ onOpenMatrix }) => {
   const [showNewProjModal, setShowNewProjModal] = useState(false);
   const [newProjName, setNewProjName] = useState('');
   const [newProjPreset, setNewProjPreset] = useState<EcoProjectPreset>('creative');
+
+  useEffect(() => {
+    if (!showNewProjModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setShowNewProjModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showNewProjModal]);
 
   const groupedBoards = useMemo(() => {
     const groups: { category: string; items: typeof project.boards }[] = [];
@@ -101,14 +114,15 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ onOpenMatrix }) => {
 
   const filteredEntities = useMemo(() => {
     const q = rosterSearch.trim().toLowerCase();
-    if (!q) return project.entities;
-    return project.entities.filter((e) =>
-      [e.name, e.ruby, e.role, e.affiliation, e.tagline, e.tags.join(' ')]
+    return project.entities.filter((e) => {
+      if (unplacedOnly && placedEntityIds.has(e.id)) return false;
+      if (!q) return true;
+      return [e.name, e.ruby, e.role, e.affiliation, e.tagline, e.tags.join(' ')]
         .join(' ')
         .toLowerCase()
-        .includes(q)
-    );
-  }, [project.entities, rosterSearch]);
+        .includes(q);
+    });
+  }, [project.entities, rosterSearch, unplacedOnly, placedEntityIds]);
 
   const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -483,8 +497,22 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ onOpenMatrix }) => {
             </button>
           </div>
 
+          <div className="flex items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] font-medium">
+              <input
+                type="checkbox"
+                checked={unplacedOnly}
+                onChange={(e) => setUnplacedOnly(e.target.checked)}
+              />
+              <span>未配置のみ表示</span>
+            </label>
+            <span className="text-[10px] text-slate-400">
+              {filteredEntities.length} / {project.entities.length}件
+            </span>
+          </div>
+
           <p className="text-[10.5px] leading-snug text-slate-400">
-            登録済みの人物・組織は全マップで設定を共有できます。クリックで現在のマップに配置／フォーカスします。
+            クリックで配置／フォーカス、キャンバスへドラッグ＆ドロップで好きな位置に配置できます。
           </p>
 
           <div className="flex-1 overflow-y-auto space-y-1.5 pr-0.5">
@@ -495,8 +523,16 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ onOpenMatrix }) => {
               return (
                 <div
                   key={entity.id}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData(
+                      'application/bondweaver-entity-id',
+                      entity.id
+                    );
+                    e.dataTransfer.effectAllowed = 'copyMove';
+                  }}
                   onClick={() => placeEntityOnActiveBoard(entity.id)}
-                  className={`group flex items-center gap-2 rounded-xl border p-2 cursor-pointer transition ${
+                  className={`group flex items-center gap-2 rounded-xl border p-2 cursor-grab active:cursor-grabbing transition ${
                     isLight
                       ? 'border-slate-200 bg-white hover:border-indigo-300 hover:bg-indigo-50/40'
                       : 'border-slate-800 bg-slate-950/50 hover:border-indigo-500/50 hover:bg-slate-800/60'
@@ -570,7 +606,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ onOpenMatrix }) => {
 
       {/* 新規プロジェクト作成モーダル */}
       {showNewProjModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+        <div
+          data-modal-open="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+        >
           <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-5 text-slate-100 shadow-2xl space-y-4">
             <h3 className="text-base font-bold">新規エコマッププロジェクト</h3>
             <div className="space-y-1.5">

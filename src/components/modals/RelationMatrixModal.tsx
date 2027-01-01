@@ -32,6 +32,7 @@ export const RelationMatrixModal: React.FC<RelationMatrixModalProps> = ({
     (s) => s.placeEntityOnActiveBoard
   );
   const setSelectedEdgeId = useEcoMapStore((s) => s.setSelectedEdgeId);
+  const connectNodesDirect = useEcoMapStore((s) => s.connectNodesDirect);
 
   const [tab, setTab] = useState<'matrix' | 'directory'>('matrix');
 
@@ -45,12 +46,20 @@ export const RelationMatrixModal: React.FC<RelationMatrixModalProps> = ({
     [board.nodes]
   );
 
-  // マトリクス検索用マップ (rowNodeId::colNodeId -> edge & label)
+  // マトリクス検索用マップ (rowNodeId::colNodeId -> 複数エッジ対応の配列)
   const cellMap = useMemo(() => {
-    const map = new Map<
-      string,
-      { edgeId: string; label: string; colorHex: string; symbol: string }
-    >();
+    type CellEntry = {
+      edgeId: string;
+      label: string;
+      colorHex: string;
+      symbol: string;
+    };
+    const map = new Map<string, CellEntry[]>();
+    const pushCell = (key: string, entry: CellEntry) => {
+      const list = map.get(key);
+      if (list) list.push(entry);
+      else map.set(key, [entry]);
+    };
 
     for (const edge of board.edges) {
       const d = edge.data;
@@ -62,7 +71,7 @@ export const RelationMatrixModal: React.FC<RelationMatrixModalProps> = ({
       const sym = d?.zigzag ? '⚡' : '';
 
       // source -> target
-      map.set(`${edge.source}::${edge.target}`, {
+      pushCell(`${edge.source}::${edge.target}`, {
         edgeId: edge.id,
         label: d?.label || relMeta.shortLabel,
         colorHex,
@@ -71,14 +80,14 @@ export const RelationMatrixModal: React.FC<RelationMatrixModalProps> = ({
 
       // target -> source
       if (d?.direction === 'asymmetric') {
-        map.set(`${edge.target}::${edge.source}`, {
+        pushCell(`${edge.target}::${edge.source}`, {
           edgeId: edge.id,
           label: d?.reverseLabel || relMeta.shortLabel,
           colorHex,
           symbol: sym,
         });
       } else if (d?.direction === 'bidirectional' || d?.direction === 'undirected') {
-        map.set(`${edge.target}::${edge.source}`, {
+        pushCell(`${edge.target}::${edge.source}`, {
           edgeId: edge.id,
           label: d?.label || relMeta.shortLabel,
           colorHex,
@@ -97,7 +106,10 @@ export const RelationMatrixModal: React.FC<RelationMatrixModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+    <div
+      data-modal-open="true"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+    >
       <div
         className={`flex max-h-[90vh] w-full max-w-5xl flex-col rounded-2xl border shadow-2xl ${palette.modalBgClass}`}
       >
@@ -206,42 +218,71 @@ export const RelationMatrixModal: React.FC<RelationMatrixModalProps> = ({
                               </td>
                             );
                           }
-                          const cell = cellMap.get(`${row.id}::${col.id}`);
+                          const cells = cellMap.get(`${row.id}::${col.id}`) ?? [];
                           return (
                             <td
                               key={col.id}
-                              onClick={() => {
-                                if (cell) {
-                                  setSelectedEdgeId(cell.edgeId);
-                                  onClose();
-                                }
-                              }}
-                              className={`border p-2 transition ${
+                              className={`group/cell border p-1.5 align-top transition ${
                                 isLight ? 'border-slate-200' : 'border-slate-800/80'
                               } ${
-                                cell
+                                cells.length === 0
                                   ? isLight
-                                    ? 'cursor-pointer hover:bg-indigo-50'
-                                    : 'cursor-pointer hover:bg-slate-800/80'
-                                  : 'text-slate-400'
+                                    ? 'hover:bg-indigo-50/60'
+                                    : 'hover:bg-slate-800/60'
+                                  : ''
                               }`}
                             >
-                              {cell ? (
-                                <span
-                                  style={{
-                                    borderColor: cell.colorHex,
-                                    color: cell.colorHex,
-                                  }}
-                                  className={`inline-block max-w-[130px] truncate rounded border px-1.5 py-0.5 text-[10.5px] font-semibold ${
-                                    isLight ? 'bg-white' : 'bg-slate-950/80'
-                                  }`}
-                                  title={cell.label}
-                                >
-                                  {cell.symbol}
-                                  {cell.label}
-                                </span>
+                              {cells.length > 0 ? (
+                                <div className="flex flex-col gap-1">
+                                  {cells.map((cell) => (
+                                    <button
+                                      key={cell.edgeId}
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedEdgeId(cell.edgeId, true);
+                                        onClose();
+                                      }}
+                                      style={{
+                                        borderColor: cell.colorHex,
+                                        color: cell.colorHex,
+                                      }}
+                                      className={`inline-block max-w-[136px] truncate rounded border px-1.5 py-0.5 text-left text-[10.5px] font-semibold transition hover:scale-[1.02] cursor-pointer ${
+                                        isLight
+                                          ? 'bg-white hover:bg-indigo-50'
+                                          : 'bg-slate-950/80 hover:bg-slate-800'
+                                      }`}
+                                      title={`${cell.label}（クリックで関係線を選択して表示）`}
+                                    >
+                                      {cell.symbol}
+                                      {cell.label}
+                                    </button>
+                                  ))}
+                                </div>
                               ) : (
-                                <span className="text-[10px]">・</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const newEdgeId = connectNodesDirect(
+                                      row.id,
+                                      col.id
+                                    );
+                                    if (newEdgeId) {
+                                      setSelectedEdgeId(newEdgeId, true);
+                                      onClose();
+                                    }
+                                  }}
+                                  title={`${getNodeLabel(row.id)} → ${getNodeLabel(col.id)} の関係を新規作成`}
+                                  className={`flex w-full items-center justify-center rounded py-1 text-[10.5px] transition cursor-pointer ${
+                                    isLight
+                                      ? 'text-slate-300 group-hover/cell:bg-indigo-100 group-hover/cell:text-indigo-700'
+                                      : 'text-slate-600 group-hover/cell:bg-indigo-500/20 group-hover/cell:text-indigo-200'
+                                  }`}
+                                >
+                                  <span className="group-hover/cell:hidden">・</span>
+                                  <span className="hidden font-semibold group-hover/cell:inline">
+                                    + 関係を作成
+                                  </span>
+                                </button>
                               )}
                             </td>
                           );
